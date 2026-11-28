@@ -45,9 +45,8 @@ parse `LAYOUT()`/`F0`/`FA` rows — keep both in sync).
 ## GUI-visible vs debug-only rules
 
 Candidates and conflicted fields never reach `smu_metrics_t` (see
-`pm_table_decode()`). Notably: current-EDC (index 64 on Granite, per GN),
-the per-core clock block on dual-CCD Granite (349 — see conflict 8), CCD
-L3-temperature lanes, per-core residency on 0x620105, vsoc on
+`pm_table_decode()`). Notably: the per-core clock block on 0x621202 (349 — see conflict 8), unverified CCD
+temperature lanes, per-core residency on 0x620105, vsoc on
 Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 0x540104, `vddp` on 0x620105, and the author's legacy zone-0 “PPT” on Zen 2/3
 (where GN's RAPL-corroborated “socket power” occupies the same index).
@@ -147,8 +146,9 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 1. **Granite zone-0 pair semantics** — GN documents `(LIMIT, VALUE)` pairs at
    2/3 (PPT), 8/9 (TDC), 10/11 (thermal), 63/64 (EDC), corrected
    2026-07-30; older lore mislabeled 8/10. Adopted (live 9950X values agree).
-2. **Index 64 “EDC current”** — GN: behavioural evidence only →
-   CANDIDATE, debug-only.
+2. **Index 64 “EDC current”** — confirmed by behavioural validation on
+   9950X (0x620205): 16–22 A video, 35–45 A single-core, 180 A all-core.
+   Independent instrument comparison remains outstanding.
 3. **Index 11** — GN 9800X3D/9950X3D: Tctl (k10temp-matched, confirmed for
    0x6201xx/0x6202xx). TX author: “IOD hotspot” everywhere. LHM 0x1E0004:
    “EDC”. Vermeer fixture reads 1.09 at index 11 (a voltage, not °C).
@@ -169,14 +169,8 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 7. **uclk/mclk order** — Matisse: ZS 49/50 vs TX+LHM 50/51 → resolved 2:1 to
    TX+LHM, ZS minority recorded on the field. Raphael single-CCD: ZS 74/78 vs
    TX 78/74 — indistinguishable at UCLK=MCLK 1:1 → CONFLICTED.
-8. **Block at 349 on 0x620205/0x621202** — LHM Frequency=349 and ZM clock base
-   0x574=349 vs GN `core_fit`. Live check on the 9950X (2026-11-24): decoded
-   values disagree with the cpufreq-based per-core frequency readout →
-   clock identity NOT established. Demoted to CONFLICTED: debug table only,
-   excluded from `smu_metrics_t` and the GUI; the cpufreq blob is the single
-   per-core frequency source. (GN's own 9800X3D profile *does* map 325 as
-   frequency for single-CCD, so 0x620105/0x621102 keep 325 as documented.)
-   Block 365: ZM “effective clock” vs GN “activity metric” → CANDIDATE.
+8. **Block at 349 on 0x620205/0x621202** — 0x620205 confirmed on 9950X: pinned loads on both CCDs agree with APERF/MPERF within 1–5 MHz; idle semantics remain unresolved. Block 365 agrees with effective frequency under rapid duty cycling (2353 vs 2347 MHz at 40.98% busy); measurement window remains unknown. 0x621202 remains unverified.
+
 9. **0x620105 residency lanes** — ZM publishes C0=357/CC1=365/CC6=341; GN
    load-validated C0=341/CC1=349/CC6=357. Unresolved → CONFLICTED (debug).
 10. **Vermeer dual-CCD per-core volt/temp** — TX 185/201 (0x380804), 188/204
@@ -218,7 +212,7 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 ## Required real-hardware validation (promote documented → confirmed)
 
 1. 0x620105 residency lane order (conflict #9) — pin-a-core load dataset.
-2. 0x620205 index 64 = EDC current (load ramp vs d[9] correlation).
+2. 0x620205 index 64 = EDC current (independent instrument comparison).
 3. Vermeer 380804/380805 per-core volt/temp (conflict #10) — 5950X dataset.
 4. Matisse dual-CCD per-core (conflict #11) — 3950X dataset.
 5. Any 12-core (9900X/7900X/5900X) fused-slot pattern: confirm the
@@ -1666,7 +1660,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Thermal Limit | 10 | 0x028 | 1 | **confirmed** |  |
 | Tctl | 11 | 0x02C | 1 | **confirmed** | author map called 11 'IOD hotspot'; GN matched it to k10temp Tctl |
 | EDC Limit | 63 | 0x0FC | 1 | **confirmed** |  |
-| EDC Current? | 64 | 0x100 | 1 | CANDIDATE | GN: behaviour like EDC current but identity not independently proven |
+| EDC Current | 64 | 0x100 | 1 | **confirmed** | 9950X behavioural validation; independent comparison outstanding |
 | FIT Metric | 16 | 0x040 | 1 | documented |  |
 | VID Limit | 18 | 0x048 | 1 | documented |  |
 | VID (Aggregate) | 19 | 0x04C | 1 | documented |  |
@@ -1697,14 +1691,14 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Power | 301 | 0x4B4 | 16 | **confirmed** |  |
 | Core Voltage | 317 | 0x4F4 | 16 | **confirmed** |  |
 | Core Temp | 333 | 0x534 | 16 | **confirmed** |  |
-| Core Clock | 349 | 0x574 | 16 | CONFLICTED | GN names this core_fit; live check: values disagree with cpufreq per-core freq — clock identity NOT established, debug-only |
-| Core Eff. Clock | 365 | 0x5B4 | 16 | CANDIDATE | GN names 365 'activity_metric' |
+| Core Clock | 349 | 0x574 | 16 | **confirmed** | Pinned load on both CCDs agrees with APERF/MPERF; idle semantics unresolved |
+| Core Eff. Clock | 365 | 0x5B4 | 16 | **confirmed** | Behavioural validation at full and rapid duty-cycled load; window unknown; not displayed in normal GUI |
 | C0 Residency | 381 | 0x5F4 | 16 | **confirmed** |  |
 | CC1 Residency | 397 | 0x634 | 16 | **confirmed** |  |
 | CC6 Residency | 413 | 0x674 | 16 | **confirmed** |  |
 | Boost Limit | 445 | 0x6F4 | 16 | CANDIDATE | GN: boost_limit_confident=False |
-| CCD L3 Temp? | 595 | 0x94C | 2 | CANDIDATE | GN L3-traffic coupling evidence, single-run per CCD pair |
-| CCD Shared Temp? | 611 | 0x98C | 2 | CANDIDATE | GN: NOT CCD-selective — shared package/fabric heat |
+| CCD Local Temp | 595 | 0x94C | 2 | documented | Selective CCD load ~60 C vs neighbour ~40 C; exact sensor location unknown |
+| Unknown Temp Pair | 611 | 0x98C | 2 | CANDIDATE | GN: NOT CCD-selective — shared package/fabric heat |
 
 ### `0x00621102` — Granite Ridge Single-CCD (rev)
 > clocks/rails from ZS only
@@ -1734,7 +1728,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Power | 301 | 0x4B4 | 16 | documented |  |
 | Core Voltage | 317 | 0x4F4 | 16 | documented |  |
 | Core Temp | 333 | 0x534 | 16 | documented |  |
-| Core Clock | 349 | 0x574 | 16 | CONFLICTED | same block as 0x620205/349 — live disagreement with cpufreq |
+| Core Clock | 349 | 0x574 | 16 | CONFLICTED | same block as 0x620205/349 — not validated on 0x621202 |
 
 ### `0x00650004` — Krackan Point
 > ZS marks everything CANDIDATE

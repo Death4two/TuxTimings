@@ -492,16 +492,15 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
     gtk_box_set_homogeneous(GTK_BOX(top), TRUE);
 
     /* Left: ONE merged per-core table — kernel-side measurements (temp,
-     * OS load, cpufreq) plus verified SMU PM-table metrics (V, W, C0/CC6).
-     * No PM-derived frequency column (that block is conflicted — see
-     * docs/SMU_PM_TABLE_MAP.md). Unavailable cells render N/A, never 0. */
+     * OS load) plus SMU PM-table metrics (clock, V, W, C0/CC6).
+     * Unavailable cells render N/A. */
     GtkWidget *core_box = make_section_box();
     {
         gtk_box_append(GTK_BOX(core_box), make_label("Core Telemetry", "section-title"));
         GtkWidget *g = gtk_grid_new();
         gtk_grid_set_row_spacing(GTK_GRID(g), 2);
         gtk_grid_set_column_spacing(GTK_GRID(g), 8);
-        const char *hdr[] = { "Core", "°C", "OS load", "MHz", "V", "W", "C0%", "CC6%" };
+        const char *hdr[] = { "Core", "°C", "OS T0/T1", "MHz", "V", "W", "C0%", "CC6%" };
         for (int c = 0; c < 8; c++)
             gtk_grid_attach(GTK_GRID(g), make_label(hdr[c], "label"), c, 0, 1, 1);
         for (int i = 0; i < MAX_CORES; i++) {
@@ -524,7 +523,7 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
         gtk_box_append(GTK_BOX(core_box), g);
         /* per-column legend, one bullet per row (not one text block) */
         static const char *bullets[] = {
-            "• °C / OS load / MHz — kernel (k10temp, cpufreq)",
+            "• OS T0/T1 — Linux logical CPU load; MHz — SMU clock",
             "• V, W — per-core voltage and power from the SMU PM table",
             "• C0% — silicon-measured core-awake share (not OS load)",
             "• CC6% — core deep-sleep share; C0+CC1+CC6 ~= 100%",
@@ -1473,14 +1472,18 @@ static void refresh_ui(app_widgets_t *w)
                               (double)m->core_temps_c[i]);
             else
                 set_label_text(w->lbl_core_t[i], "N/A");
-            if (i < m->core_usage_count)
+            if (i < m->core_usage_count && m->core_usage_thread_count[i] == 2)
+                set_label_fmt(w->lbl_core_load[i], "%.0f/%.0f%%",
+                              (double)m->core_usage_threads[i][0],
+                              (double)m->core_usage_threads[i][1]);
+            else if (i < m->core_usage_count && m->core_usage_thread_count[i] == 1)
                 set_label_fmt(w->lbl_core_load[i], "%.0f%%",
-                              (double)m->core_usage_pct[i]);
+                              (double)m->core_usage_threads[i][0]);
             else
                 set_label_text(w->lbl_core_load[i], "N/A");
-            if (i < m->core_freq_count && m->core_freq_mhz[i] > 0.0f)
+            if (i < m->core_clocks_count && m->core_clocks_ghz[i] > 0.0f)
                 set_label_fmt(w->lbl_core_freq[i], "%.0f",
-                              (double)m->core_freq_mhz[i]);
+                              1000.0 * m->core_clocks_ghz[i]);
             else
                 set_label_text(w->lbl_core_freq[i], "N/A");
             if (i < m->core_voltages_count && m->core_voltages[i] > 0.0f)
@@ -1517,7 +1520,10 @@ static void refresh_ui(app_widgets_t *w)
         if (m->has_tctl)        toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tctl: %.1f\xC2\xB0""C  ", m->tctl_c);
         if (m->has_tccd1)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd1: %.1f\xC2\xB0""C  ", m->tccd1_c);
         if (m->has_tccd2)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd2: %.1f\xC2\xB0""C  ", m->tccd2_c);
-        if (m->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f\xC2\xB0""C", m->iod_hotspot_c);
+        if (m->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f\xC2\xB0""C  ", m->iod_hotspot_c);
+        for (int c = 0; c < 2; c++)
+            if (m->has_ccd_local[c])
+                toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "CCD%d Local: %.1f\xC2\xB0""C  ", c+1, m->ccd_local_c[c]);
         if (toff == 0) snprintf(tbuf, sizeof(tbuf), "—");
         set_label_text(w->lbl_tdie, tbuf);
     }
@@ -1525,8 +1531,7 @@ static void refresh_ui(app_widgets_t *w)
     /* CPU tab — PBO / power limits: current / limit / utilization.
      * Utilization only when BOTH operands valid and limit > 0; high
      * utilization is an estimate of the limiting factor, NOT a measured
-     * throttling flag (no throttle-flag source is published). EDC current
-     * stays hidden: its candidate index is debug-only. */
+     * throttling flag (no throttle-flag source is published). */
     {
         char cur[32], lim[32], util[24];
         util[0] = '\0';
@@ -1553,9 +1558,14 @@ static void refresh_ui(app_widgets_t *w)
         set_label_fmt(w->lbl_pbo_tdc, "%s / %s%s", cur, lim, util);
 
         util[0] = '\0';
-        snprintf(cur, sizeof(cur), "N/A");   /* current is candidate-only */
-        if (m->has_edc_limit) snprintf(lim, sizeof(lim), "%.0fA", (double)m->edc_limit_a);
-        else                  snprintf(lim, sizeof(lim), "N/A");
+        if (m->has_edc_current) snprintf(cur, sizeof(cur), "%.2fA", (double)m->edc_current_a);
+        else                    snprintf(cur, sizeof(cur), "N/A");
+        if (m->has_edc_limit) {
+            snprintf(lim, sizeof(lim), "%.0fA", (double)m->edc_limit_a);
+            if (m->has_edc_current && m->edc_limit_a > 0.0f)
+                snprintf(util, sizeof(util), "  (%.0f%%)",
+                         100.0 * m->edc_current_a / m->edc_limit_a);
+        } else snprintf(lim, sizeof(lim), "N/A");
         set_label_fmt(w->lbl_pbo_edc, "%s / %s%s", cur, lim, util);
 
         if (m->has_thermal_limit) {
@@ -1902,7 +1912,6 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     GtkWidget *btn_debug = gtk_button_new_with_label("Debug");
     g_signal_connect(btn_debug, "clicked", G_CALLBACK(on_debug_dump), w->window);
     gtk_box_append(GTK_BOX(header_top), btn_debug);
-
     gtk_box_append(GTK_BOX(header), header_top);
 
     w->lbl_codename = make_label("", "header-muted");
@@ -1942,6 +1951,7 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     gtk_notebook_append_page(GTK_NOTEBOOK(notebook), bench_scroll, gtk_label_new("Benchmark"));
 
     /* SPD lives in the RAM tab's second row (Timings | Config/Electrical | SPD) */
+
 
     gtk_box_append(GTK_BOX(main_box), notebook);
 

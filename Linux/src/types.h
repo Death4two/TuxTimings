@@ -63,6 +63,7 @@ typedef struct {
     float tdc_limit_a;     bool has_tdc_limit;
     float tdc_current_a;   bool has_tdc_current;
     float edc_limit_a;     bool has_edc_limit;
+    float edc_current_a;   bool has_edc_current;
     float thermal_limit_c; bool has_thermal_limit;
     bool  has_socket_power;
     /* Voltages */
@@ -73,8 +74,8 @@ typedef struct {
     float core_clock_mhz, bclk_mhz; /* reserved */
     float fclk_mhz, uclk_mhz, mclk_mhz;
     float memory_clock_mhz; /* reserved */
-    float core_clocks_ghz[MAX_CORES]; /* reserved */
-    int   core_clocks_count; /* reserved */
+    float core_clocks_ghz[MAX_CORES];
+    int   core_clocks_count;
     /* Temps */
     float cpu_temp_c;
     float core_temps_c[MAX_CORES];
@@ -83,6 +84,7 @@ typedef struct {
     float tctl_c;   bool has_tctl;
     float tccd1_c;  bool has_tccd1;
     float tccd2_c;  bool has_tccd2;
+    float ccd_local_c[2]; bool has_ccd_local[2];
     float iod_hotspot_c; bool has_iod_hotspot;
     /* Per-core */
     float core_voltages[MAX_CORES];
@@ -92,6 +94,8 @@ typedef struct {
     float core_cc1_pct[MAX_CORES];
     float core_cc6_pct[MAX_CORES];   int core_res_count;
     float core_usage_pct[MAX_CORES];
+    float core_usage_threads[MAX_CORES][2];
+    unsigned char core_usage_thread_count[MAX_CORES];
     int   core_usage_count;
     float core_freq_mhz[MAX_CORES];
     int   core_freq_count;

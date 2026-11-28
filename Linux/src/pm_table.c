@@ -188,6 +188,7 @@ static void apply_scalar(smu_metrics_t *m, uint16_t metric, float v)
     case PM_M_TDC_LIMIT:    m->tdc_limit_a = v;      m->has_tdc_limit = true; break;
     case PM_M_TDC_CURRENT:  m->tdc_current_a = v;    m->has_tdc_current = true; break;
     case PM_M_EDC_LIMIT:    m->edc_limit_a = v;      m->has_edc_limit = true; break;
+    case PM_M_EDC_CURRENT:  m->edc_current_a = v;    m->has_edc_current = true; break;
     case PM_M_THM_LIMIT:    m->thermal_limit_c = v;  m->has_thermal_limit = true; break;
     case PM_M_TCTL:
         if (!m->has_tctl) { m->tctl_c = v; m->has_tctl = true; }
@@ -271,6 +272,17 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
             continue;
         }
 
+        /* CCD lanes are not physical core slots. */
+        if (f->metric == PM_M_CCD_L3_TEMP) {
+            for (int c = 0; c < 2 && c < f->count; c++) {
+                float v = slot_lane(table, count, f->index + c * f->stride) * f->scale;
+                if (lane_ok(f->metric, v)) {
+                    out->ccd_local_c[c] = v;
+                    out->has_ccd_local[c] = true;
+                }
+            }
+            continue;
+        }
         if (!core_map_built) continue;   /* per-core refused → stay N/A */
 
         float *dst = NULL;

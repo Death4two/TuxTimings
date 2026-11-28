@@ -266,7 +266,7 @@ static void fill_gnr620205(float *t)
     t[2] = 200.0f;  t[3] = 32.152691f;
     t[8] = 160.0f;  t[9] = 3.657917f;
     t[10] = 95.0f;  t[11] = 54.221508f;
-    t[63] = 225.0f; t[64] = 11.75f;          /* 64 is candidate-only */
+    t[63] = 225.0f; t[64] = 11.75f;          /* confirmed EDC current */
     t[16] = 1.2f;   t[18] = 1.0f;  t[19] = 0.9f;
     t[20] = 25.0f;  t[21] = 4.0f;  t[22] = 1.0f; t[23] = 0.5f;
     t[26] = 32.162151f;                       /* socket power */
@@ -290,8 +290,8 @@ static void fill_gnr620205(float *t)
         t[397 + i] = 2.0f + 0.1f * i;         /* CC1 %         */
         t[413 + i] = 96.5f - 0.2f * i;        /* CC6 %         */
     }
-    t[445] = 5.7f;                            /* boost cand.   */
-    t[595] = 50.0f; t[596] = 49.0f;           /* L3 temp cand. */
+    t[445] = 5.7f;                            /* configured Fmax */
+    t[595] = 50.0f; t[596] = 49.0f;           /* CCD local temp */
     t[611] = 48.0f; t[612] = 48.0f;
 }
 
@@ -312,8 +312,7 @@ static void test_pm_gnr620205_golden(void)
     EXPECT(m.has_thermal_limit && fabsf(m.thermal_limit_c - 95.0f) < 0.01f, "Thermal limit");
     EXPECT(m.has_tctl && fabsf(m.tctl_c - 54.221508f) < 0.01f, "Tctl from PM 11");
     EXPECT(m.has_edc_limit && fabsf(m.edc_limit_a - 225.0f) < 0.01f, "EDC limit");
-    /* EDC current (index 64) is CANDIDATE: never in metrics/GUI — the debug
-     * table test below covers that it stays visible there */
+    EXPECT(m.has_edc_current && fabsf(m.edc_current_a - 11.75f) < 0.01f, "EDC current");
     EXPECT(m.has_socket_power && fabsf(m.package_power_w - 32.162f) < 0.01f, "socket power 26");
     EXPECT(fabsf(m.vid - 0.9f) < 0.005f, "VID agg 19 = %.3f", m.vid);
     EXPECT(fabsf(m.fclk_mhz - 2000.0f) < 0.5f, "FCLK");
@@ -325,11 +324,16 @@ static void test_pm_gnr620205_golden(void)
     EXPECT(m.core_power_count == 16, "core power count %d", m.core_power_count);
     EXPECT(fabsf(m.core_power_w[5] - 0.10f) < 0.005f, "core power [5]");
     EXPECT(fabsf(m.core_voltages[15] - 0.925f) < 0.005f, "core volt [15]");
-    /* PM clock block @349 is CONFLICTED (GN: core_fit; live disagreement
-     * with cpufreq) → must stay undecoded */
-    EXPECT(m.core_clocks_count == 0, "conflicted clock block must not decode (%d)",
-           m.core_clocks_count);
-    EXPECT(m.core_clock_mhz == 0.0f, "no aggregate clock from conflicted block");
+    /* Confirmed Granite Ridge SMU clock block, in GHz. */
+    EXPECT(m.core_clocks_count == 16, "core clock count %d", m.core_clocks_count);
+    for (int i = 0; i < 16; i++)
+        EXPECT(fabsf(m.core_clocks_ghz[i] - (3.5f + 0.05f * i)) < 0.001f,
+               "core %d clock %.3f", i, m.core_clocks_ghz[i]);
+    EXPECT(fabsf(m.core_clock_mhz - 4250.0f) < 0.5f, "aggregate max clock MHz");
+    EXPECT(m.has_ccd_local[0] && fabsf(m.ccd_local_c[0] - 50.0f) < 0.01f,
+           "CCD0 local temperature");
+    EXPECT(m.has_ccd_local[1] && fabsf(m.ccd_local_c[1] - 49.0f) < 0.01f,
+           "CCD1 local temperature");
     EXPECT(m.core_res_count == 16, "residency count %d", m.core_res_count);
     for (int i = 0; i < 16; i++) {
         float sum = m.core_c0_pct[i] + m.core_cc1_pct[i] + m.core_cc6_pct[i];
