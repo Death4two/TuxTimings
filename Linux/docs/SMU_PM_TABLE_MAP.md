@@ -1177,7 +1177,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540101` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104
@@ -1207,7 +1207,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540102` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104
@@ -1237,7 +1237,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540103` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104
@@ -1267,7 +1267,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540104` — Raphael Single-CCD / Dragon Range
 > uclk/mclk order and vddp index conflicted
@@ -1297,7 +1297,33 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
+
+#### Independent Raphael 7700 snapshot (upstream issue #6)
+
+Source: https://github.com/Death4two/TuxTimings/issues/6 — SMU 4.84.4.0, PM table 0x00540104, 426 float entries (1704 bytes), single CCD / eight cores.
+
+The snapshot corroborates the shape and plausible units of existing per-core blocks 293–340, but is not a controlled workload validation. The CC6 index typo (357 instead of 349 for source byte offset 0x574) is corrected for the shared single-CCD layout. C0 at 333 plus the block at 341 sums to approximately 100% on every core; both 349–356 and 357–364 are zero in this snapshot. Whether 341 represents CC1 or CC6 remains unresolved; do not swap these labels on this evidence alone.
+
+Candidate fields for profiler validation (not enabled in the decoder):
+
+| Index | Observed value | Candidate / evidence |
+|---:|---:|---|
+| 49 | 5.041712 | VDD rail power; near 47 × 48 = 4.958 W; equals word 20 |
+| 50 | 41 | VDD rail temperature candidate |
+| 54 | 14.003204 | SoC rail power; near 52 × 53 = 14.003 W; equals word 21 |
+| 55 | 42 | SoC rail temperature candidate |
+| 58 | 6.694435 | MISC rail current candidate |
+| 59 | 7.363881 | MISC rail power candidate; equals 57 × 58 within rounding |
+| 60 | 67 | MISC rail temperature candidate |
+| 365–372 | 5.350039 each | Per-core Fmax candidate; same value at 27–36 |
+| 373–380 | 3.029535 each | Unknown per-core frequency-like block |
+| 381–388 | 0.039–0.717 | Unknown per-core block |
+| 389–396 | 28.3–385.3 | Unknown per-core block |
+
+Existing conflicts remain unresolved: 74 and 78 both read 3100 MHz; 82 reads 1.25 V while SVI3 SoC measured voltage at 52 reads 1.239953 V; VDDP candidates 268/269 read 0.947170/0.849999 V. AOD scan contains 0.914 V but does not identify a rail.
+
+Next validation: obtain the automated PM Profiler report from the same CPU (idle, all-core, individual-core and cooldown); use a separate 2:1 memory-controller configuration if available to distinguish UCLK and MCLK.
 
 ### `0x00540105` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104
@@ -1327,7 +1353,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540108` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104
@@ -1357,7 +1383,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | Core Eff. Clock | 325 | 0x514 | 8 | documented |  |
 | C0 Residency | 333 | 0x534 | 8 | documented |  |
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
-| CC6 Residency | 357 | 0x594 | 8 | documented |  |
+| CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540208` — Raphael Dual-CCD rev
 > ZS clocks +4 bytes vs 540004; per-core bases not published for this revision — clocks/rails/SVI3 only

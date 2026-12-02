@@ -241,7 +241,7 @@ static const pm_field_t raphael_single_fields[] = {
     FA(PM_M_CORE_EFF_CLK, 325, 8, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x514)"),
     FA(PM_M_CORE_C0,      333, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x534)"),
     FA(PM_M_CORE_CC1,     341, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x554)"),
-    FA(PM_M_CORE_CC6,     357, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x574)"),
+    FA(PM_M_CORE_CC6,     349, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x574)"),
 };
 
 /* 0x540208 — ZS shifts the whole clock/rail/SVI3 zone +4 bytes vs 540004 */
