@@ -1281,11 +1281,15 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | SVI3 VDD VID | 46 | 0x0B8 | 1 | documented |  |
 | SVI3 VDD Volt | 47 | 0x0BC | 1 | documented |  |
 | SVI3 VDD Current | 48 | 0x0C0 | 1 | documented |  |
+| SVI3 VDD Power | 49 | 0x0C4 | 1 | confirmed | Two 7700 snapshots; equals index 20; V×I within 2% |
 | SVI3 SOC VID | 51 | 0x0CC | 1 | documented |  |
 | SVI3 SOC Volt | 52 | 0x0D0 | 1 | documented |  |
 | SVI3 SOC Current | 53 | 0x0D4 | 1 | documented |  |
+| SVI3 SOC Power | 54 | 0x0D8 | 1 | confirmed | Two snapshots; V×I and index 21 |
 | SVI3 MISC VID | 56 | 0x0E0 | 1 | documented |  |
 | SVI3 MISC Volt | 57 | 0x0E4 | 1 | documented |  |
+| SVI3 MISC Current | 58 | 0x0E8 | 1 | confirmed | Two snapshots; power / voltage |
+| SVI3 MISC Power | 59 | 0x0EC | 1 | confirmed | Two snapshots; V×I and index 22 |
 | UCLK | 78 | 0x138 | 1 | CONFLICTED | ZS 0x128/74=UCLK,0x138/78=MCLK; author swapped them (1:1 UCLK=2x? indistinguishable at 1:1 — unresolved) |
 | MCLK | 74 | 0x128 | 1 | CONFLICTED | see UCLK conflict |
 | CLDO_VDDP | 269 | 0x434 | 1 | CONFLICTED | ZS CLDO_VDDP=0x430/268 |
@@ -1299,31 +1303,29 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | CC1 Residency | 341 | 0x554 | 8 | documented |  |
 | CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
-#### Independent Raphael 7700 snapshot (upstream issue #6)
+#### Independent Raphael 7700 snapshots (upstream issues #6 and #13)
 
-Source: https://github.com/Death4two/TuxTimings/issues/6 — SMU 4.84.4.0, PM table 0x00540104, 426 float entries (1704 bytes), single CCD / eight cores.
+Sources: https://github.com/Death4two/TuxTimings/issues/6 and https://github.com/Death4two/TuxTimings/issues/13 — same Ryzen 7 7700, SMU 4.84.4.0, PM table 0x00540104, 426 floats (1704 bytes). These are two uncontrolled snapshots, not a workload sweep or independent sensor validation.
 
-The snapshot corroborates the shape and plausible units of existing per-core blocks 293–340, but is not a controlled workload validation. The CC6 index typo (357 instead of 349 for source byte offset 0x574) is corrected for the shared single-CCD layout. C0 at 333 plus the block at 341 sums to approximately 100% on every core; both 349–356 and 357–364 are zero in this snapshot. Whether 341 represents CC1 or CC6 remains unresolved; do not swap these labels on this evidence alone.
+Residency: in both snapshots, lanes 333+n + 341+n + 349+n sum to 100% within rounding for all eight cores. In issue #13, 349–356 are nonzero (0.018–60.148%), whereas 357–364 remain zero. This corroborates the corrected third-block index 349 (0x574). The individual CC1/CC6 labels remain source-documented, not empirically distinguished.
 
-Candidate fields for profiler validation (not enabled in the decoder):
+SVI3: indices 49/54/59 equal 20/21/22 respectively in both snapshots. SoC and MISC power agree with measured voltage times current to within 0.001 W; VDD within 2%. Enable these native power fields and MISC current 58 for exact version 0x00540104 only. Confidence here refers to numeric cross-field corroboration from public hardware snapshots, not independent instrumentation or full platform validation. Other Raphael layouts are unchanged. In the PR branch these additional rail fields are debug-only until the later SVI3 GUI backend is integrated.
 
-| Index | Observed value | Candidate / evidence |
-|---:|---:|---|
-| 49 | 5.041712 | VDD rail power; near 47 × 48 = 4.958 W; equals word 20 |
-| 50 | 41 | VDD rail temperature candidate |
-| 54 | 14.003204 | SoC rail power; near 52 × 53 = 14.003 W; equals word 21 |
-| 55 | 42 | SoC rail temperature candidate |
-| 58 | 6.694435 | MISC rail current candidate |
-| 59 | 7.363881 | MISC rail power candidate; equals 57 × 58 within rounding |
-| 60 | 67 | MISC rail temperature candidate |
-| 365–372 | 5.350039 each | Per-core Fmax candidate; same value at 27–36 |
-| 373–380 | 3.029535 each | Unknown per-core frequency-like block |
-| 381–388 | 0.039–0.717 | Unknown per-core block |
-| 389–396 | 28.3–385.3 | Unknown per-core block |
+| Index | Issue #6 | Issue #13 | Interpretation |
+|---:|---:|---:|---|
+| 49 | 5.041712 | 5.123826 | VDD power W |
+| 54 | 14.003204 | 15.320994 | SoC power W |
+| 58 | 6.694435 | 6.825328 | MISC current A |
+| 59 | 7.363881 | 7.507863 | MISC power W |
+| 50 | 41 | 42 | VDD rail temperature candidate |
+| 55 | 42 | 44.964203 | SoC rail temperature candidate |
+| 60 | 67 | 69 | MISC rail temperature candidate |
+| 365–372 | 5.350039 each | 5.550024 each | Per-core Fmax candidate; matches 27–36; +200 MHz, BIOS setting unknown |
+| 373–380 | 3.029535 each | 3.009034 each | Unknown frequency-like block |
+| 381–388 | 0.039–0.717 | 0.129–0.656 | Unknown per-core block |
+| 389–396 | 28.3–385.3 | 21.2–206.5 | Unknown per-core block |
 
-Existing conflicts remain unresolved: 74 and 78 both read 3100 MHz; 82 reads 1.25 V while SVI3 SoC measured voltage at 52 reads 1.239953 V; VDDP candidates 268/269 read 0.947170/0.849999 V. AOD scan contains 0.914 V but does not identify a rail.
-
-Next validation: obtain the automated PM Profiler report from the same CPU (idle, all-core, individual-core and cooldown); use a separate 2:1 memory-controller configuration if available to distinguish UCLK and MCLK.
+Temperature, Fmax and unknown blocks remain candidates only. UCLK/MCLK remain ambiguous (74 and 78 both 3100 MHz in both snapshots). FCLK changes from 1860 to 2000 MHz. SoC setpoint versus measured rail and VDDP 268/269 remain unresolved. Next: collect PM Profiler workload report and independent temperature/clock readings; use 2:1 memory controller configuration if available.
 
 ### `0x00540105` — Raphael Single-CCD / Dragon Range
 > ZS: same offsets as 540104

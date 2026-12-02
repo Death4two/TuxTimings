@@ -29,6 +29,7 @@ static bool scalar_ok(uint16_t m, float v)
     switch (m) {
     case PM_M_PPT_LIMIT: case PM_M_SOCKET_POWER: case PM_M_CPU_POWER:
     case PM_M_SOC_POWER:  case PM_M_VDDIO_POWER: case PM_M_VDD18_POWER:
+    case PM_M_SVI3_VDD_POWER: case PM_M_SVI3_SOC_POWER: case PM_M_SVI3_MISC_POWER:
     case PM_M_PPT_CURRENT:
         return v > 0.0f && v <= 5000.0f;
     case PM_M_TDC_LIMIT:  case PM_M_TDC_CURRENT:

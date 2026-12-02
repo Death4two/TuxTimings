@@ -499,6 +499,75 @@ static void test_pm_debug_emit(void)
     EXPECT(strstr(buf, "UNSUPPORTED") != NULL, "debug: unsupported version");
 }
 
+/* Numeric excerpts of public Ryzen 7700 dumps, issues #6 and #13.
+ * These are sparse regression inputs, not complete hardware captures. */
+static void test_pm_raphael_7700(void)
+{
+    static const float power[2][8] = {
+        {0.450024f,0.461927f,0.289495f,0.311207f,0.319584f,0.280015f,0.279945f,0.295571f},
+        {0.350948f,0.437722f,0.151856f,0.401139f,0.302023f,0.296835f,0.268005f,0.388257f}
+    };
+    static const float voltage[2][8] = {
+        {0.835767f,0.834020f,0.815947f,0.835139f,0.826659f,0.827743f,0.823187f,0.833129f},
+        {0.849485f,0.853004f,0.827368f,0.856375f,0.846085f,0.825674f,0.835426f,0.858843f}
+    };
+    static const float temp[2][8] = {
+        {36.400066f,36.117146f,35.884861f,35.809658f,35.480450f,35.680817f,35.575035f,36.063839f},
+        {38.023869f,37.955849f,37.450180f,37.604713f,37.212414f,37.406029f,37.306087f,37.893200f}
+    };
+    static const float clock[2][8] = {
+        {3.786225f,3.773430f,3.650134f,3.761799f,3.730394f,3.712947f,3.672238f,3.733885f},
+        {4.063813f,4.093552f,3.904513f,4.087178f,4.025582f,3.885398f,3.923628f,4.057441f}
+    };
+    static const float c0[2][8] = {
+        {7.538797f,5.349051f,1.170268f,2.101538f,1.801311f,0.833142f,1.280575f,1.480402f},
+        {6.661434f,4.697521f,1.832794f,2.703058f,1.763438f,2.764059f,2.253128f,2.672031f}
+    };
+    static const float b341[2][8] = {
+        {92.461220f,94.650955f,98.829735f,97.898460f,98.198685f,99.166840f,98.719421f,98.519600f},
+        {70.905754f,94.063271f,38.019485f,97.216782f,81.946381f,66.441544f,63.681084f,97.309616f}
+    };
+    static const float b349[2][8] = {
+        {0},
+        {22.432819f,1.239188f,60.147739f,0.080167f,16.290215f,30.795467f,34.065800f,0.018353f}
+    };
+    static const float rail[2][4] = {
+        {5.041712f,14.003204f,6.694435f,7.363881f},
+        {5.123826f,15.320994f,6.825328f,7.507863f}
+    };
+    static const int indices[] = {49,54,58,59};
+    static const int metrics[] = {PM_M_SVI3_VDD_POWER,PM_M_SVI3_SOC_POWER,PM_M_SVI3_MISC_CURR,PM_M_SVI3_MISC_POWER};
+    for (int d = 0; d < 2; d++) {
+        float t[426] = {0};
+        smu_metrics_t m;
+        int refused = -1;
+        memcpy(t+293,power[d],sizeof(power[d]));
+        memcpy(t+301,voltage[d],sizeof(voltage[d]));
+        memcpy(t+309,temp[d],sizeof(temp[d]));
+        memcpy(t+317,clock[d],sizeof(clock[d]));
+        memcpy(t+333,c0[d],sizeof(c0[d]));
+        memcpy(t+341,b341[d],sizeof(b341[d]));
+        memcpy(t+349,b349[d],sizeof(b349[d]));
+        for (int j=0;j<4;j++) t[indices[j]]=rail[d][j];
+        const pm_layout_t *L = pm_table_decode(0x540104,t,426,8,&m,&refused);
+        EXPECT(L != NULL && refused == 0, "7700 snapshot %d layout",d);
+        if (!L) continue;
+        EXPECT(m.core_res_count == 8,"7700 residency count %d",m.core_res_count);
+        for (int i=0;i<8;i++) {
+            EXPECT(fabsf(m.core_cc6_pct[i]-b349[d][i])<0.001f,"7700 snapshot %d core %d third lane",d,i);
+            EXPECT(fabsf(m.core_c0_pct[i]+m.core_cc1_pct[i]+m.core_cc6_pct[i]-100.0f)<0.001f,"7700 snapshot %d core %d residency sum",d,i);
+        }
+        for (int j=0;j<4;j++) {
+            bool found=false;
+            for (size_t k=0;k<L->field_count;k++) {
+                const pm_field_t *f=&L->fields[k];
+                if (f->metric==metrics[j] && f->index==indices[j] && f->confidence==PM_CONFIRMED) found=true;
+            }
+            EXPECT(found,"7700 SVI3 mapping %d",indices[j]);
+        }
+    }
+}
+
 int main(void)
 {
     test_ddr5_primary();
@@ -511,6 +580,7 @@ int main(void)
     test_pm_unsupported_bounds_nan();
     test_pm_gnr620105_single();
     test_pm_vermeer_fixture();
+    test_pm_raphael_7700();
     test_pm_debug_emit();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

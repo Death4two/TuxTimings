@@ -28,6 +28,7 @@
 #define SRC_LHa "LibreHardwareMonitor@9e2d677cef Amd17Cpu.cs"
 #define SRC_TX  "TuxTimings author (docs/PM_TABLE_INDICES.md)"
 #define SRC_LV  "live 9950X DEBUG dump (this repo)"
+#define SRC_RAP7700 "Death4two/TuxTimings issues #6 and #13 (7700 snapshots)"
 
 /* scalar field */
 #define F0(m, i, u, sc, cf, src)     { (m), (i), 1, 1, (sc), (u), (cf), (src), NULL }
@@ -226,6 +227,31 @@ static const pm_field_t raphael_dual_fields[] = {
 
 static const pm_field_t raphael_single_fields[] = {
     RAPHAEL_GLOBALS,
+    F0C(PM_M_UCLK, 78, PM_U_MHZ, 1.0f, PM_CONFLICTED, SRC_TX,
+        "ZS 0x128/74=UCLK,0x138/78=MCLK; author swapped them (1:1 UCLK=2x? "
+        "indistinguishable at 1:1 — unresolved)"),
+    F0C(PM_M_MCLK, 74, PM_U_MHZ, 1.0f, PM_CONFLICTED, SRC_TX,
+        "see UCLK conflict"),
+    F0C(PM_M_VDDP, 269, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
+        "ZS CLDO_VDDP=0x430/268"),
+    F0(PM_M_VCORE, 271, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX),
+    FA(PM_M_CORE_POWER,   293, 8, PM_U_W,   1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x494)"),
+    FA(PM_M_CORE_VOLTAGE, 301, 8, PM_U_V,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x4B4)"),
+    FA(PM_M_CORE_TEMP,    309, 8, PM_U_C,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x4D4)"),
+    FA(PM_M_CORE_CLK,     317, 8, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x4F4)"),
+    FA(PM_M_CORE_EFF_CLK, 325, 8, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x514)"),
+    FA(PM_M_CORE_C0,      333, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x534)"),
+    FA(PM_M_CORE_CC1,     341, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x554)"),
+    FA(PM_M_CORE_CC6,     349, 8, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x574)"),
+};
+
+static const pm_field_t raphael_540104_fields[] = {
+    RAPHAEL_GLOBALS,
+    /* Two independent public snapshots of the same 7700; exact version only. */
+    F0(PM_M_SVI3_VDD_POWER, 49, PM_U_W, 1.0f, PM_CONFIRMED, SRC_RAP7700),
+    F0(PM_M_SVI3_SOC_POWER, 54, PM_U_W, 1.0f, PM_CONFIRMED, SRC_RAP7700),
+    F0(PM_M_SVI3_MISC_CURR, 58, PM_U_A, 1.0f, PM_CONFIRMED, SRC_RAP7700),
+    F0(PM_M_SVI3_MISC_POWER, 59, PM_U_W, 1.0f, PM_CONFIRMED, SRC_RAP7700),
     F0C(PM_M_UCLK, 78, PM_U_MHZ, 1.0f, PM_CONFLICTED, SRC_TX,
         "ZS 0x128/74=UCLK,0x138/78=MCLK; author swapped them (1:1 UCLK=2x? "
         "indistinguishable at 1:1 — unresolved)"),
@@ -737,7 +763,7 @@ static const pm_layout_t g_layouts[] = {
            16, 16, NULL, raphael_dual_fields,
            "ZS + ZM + author agree on per-core; vsoc conflicted"),
     LAYOUT(0x540104, 0x6A8, "Raphael Single-CCD / Dragon Range", "Raphael",
-           8, 8, NULL, raphael_single_fields,
+           8, 8, NULL, raphael_540104_fields,
            "uclk/mclk order and vddp index conflicted"),
     LAYOUT(0x540208, 0x8D0, "Raphael Dual-CCD rev", "Raphael",
            16, 16, NULL, raphael_540208_fields,
@@ -987,6 +1013,9 @@ static const char *g_metric_names[PM_M__COUNT] = {
     [PM_M_SVI3_MISC_VID]      = "SVI3 MISC VID",
     [PM_M_SVI3_MISC_VOLT]     = "SVI3 MISC Volt",
     [PM_M_SVI3_MISC_CURR]     = "SVI3 MISC Current",
+    [PM_M_SVI3_VDD_POWER]     = "SVI3 VDD Power",
+    [PM_M_SVI3_SOC_POWER]     = "SVI3 SOC Power",
+    [PM_M_SVI3_MISC_POWER]    = "SVI3 MISC Power",
     [PM_M_FCLK]               = "FCLK",
     [PM_M_UCLK]               = "UCLK",
     [PM_M_MCLK]               = "MCLK",
