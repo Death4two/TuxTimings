@@ -9,6 +9,15 @@ TARGET   = tuxtimings
 
 all: $(TARGET)
 
+# Refresh build identity on every invocation, but only touch the header if it changes.
+src/build_version.h: FORCE ../VERSION ../scripts/version.sh
+	@sh ../scripts/version.sh header > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+src/ui.o src/backend.o: src/build_version.h
+
+FORCE:
+
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
@@ -40,7 +49,9 @@ tests/test_decode: tests/test_decode.c src/dram_decode.c src/util.c src/pm_table
 tests/test_spd: tests/test_spd.c src/spd_decode.c
 	$(CC) -Wall -Wextra -O1 -o $@ $^
 
-clean: kmod-clean
-	rm -f src/*.o src/*.d $(TARGET) tests/test_decode tests/test_spd
+clean: kmod-clean clean-app
 
-.PHONY: all clean kmod kmod-install kmod-clean test
+clean-app:
+	rm -f src/*.o src/*.d src/build_version.h src/build_version.h.tmp $(TARGET) tests/test_decode tests/test_spd
+
+.PHONY: all clean clean-app kmod kmod-install kmod-clean test FORCE

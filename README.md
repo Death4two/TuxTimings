@@ -151,3 +151,7 @@ Huge credit goes to ZenTimings and irusanov without his project this wouldn't be
 ### Disclaimer
 
 This project's code was made with the assistance of [Claude](https://claude.ai/) (Anthropic). While it has been reviewed and tested, use it at your own risk.
+
+### Build identity
+
+The root `VERSION` file defines the application version. `sh scripts/version.sh app` displays the version and Git revision (plus `.dirty` for tracked changes); source archives without Git metadata use the base version. The footer and debug dumps include this identity. `sh scripts/version.sh deb` and `sh scripts/version.sh arch` produce package-manager-compatible versions. The bundled PKGBUILD builds the current checkout rather than downloading upstream sources; run `makepkg -si` from this repository's root.

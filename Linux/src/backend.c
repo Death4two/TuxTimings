@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "build_version.h"
 #include "pm_table.h"
 #include "dram.h"
 #include "util.h"
@@ -1863,6 +1864,7 @@ char *backend_read_debug_dump(void)
     do { off += (size_t)snprintf(buf + off, cap - off, fmt, ##__VA_ARGS__); } while (0)
 
     /* ── SMU sysfs values ─────────────────────────────────────────── */
+    DUMP("TuxTimings Build: %s\n\n", APP_VERSION);
     DUMP("=== SMU Info ===\n");
     {
         char tmp[256];

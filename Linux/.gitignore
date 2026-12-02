@@ -26,3 +26,7 @@ deb-build/
 publish/
 bin/
 obj/
+
+# Generated application build identity
+/src/build_version.h
+/src/build_version.h.tmp

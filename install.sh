@@ -94,25 +94,17 @@ if [ "${1:-}" = "--deb" ]; then
 
     # Build binary first
     if [ "$(id -u)" -eq 0 ]; then
-        su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean all"
+        su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean-app && '$MAKE' -C '$LINUX_DIR' all"
     else
-        "$MAKE" -C "$LINUX_DIR" clean all
+        "$MAKE" -C "$LINUX_DIR" clean-app
+        "$MAKE" -C "$LINUX_DIR" all
     fi
 
-    # Prefer a version derived from git tags when available, otherwise fall back
-    # to a stable placeholder.
-    PKG_VERSION="0.0.0"
-    if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        # Examples:
-        #   v1.2.3          -> 1.2.3
-        #   v1.2.3-5-g<sha> -> 1.2.3+5.g<sha>
-        ver="$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || true)"
-        ver="${ver#v}"
-        # Debian version: allow [0-9A-Za-z.+~:-]
-        # Translate git-describe output into something dpkg accepts.
-        ver="${ver//-/.}"      # separators
-        ver="${ver//_/.}"      # safety
-        PKG_VERSION="${ver//.g/+g}"  # "…+g<sha>" instead of "…g<sha>"
+    # Use the same checkout identity as the application, under the build user.
+    if [ "$(id -u)" -eq 0 ]; then
+        PKG_VERSION=$(su "$REAL_USER" -c "sh '$ROOT_DIR/scripts/version.sh' deb")
+    else
+        PKG_VERSION=$(sh "$ROOT_DIR/scripts/version.sh" deb)
     fi
     DEB_ROOT="$LINUX_DIR/deb-build/tuxtimings_${PKG_VERSION}_amd64"
     rm -rf "$LINUX_DIR/deb-build"
@@ -217,9 +209,10 @@ if [ "$INSTALL_ONLY" -eq 0 ]; then
 
 echo "==> Building tuxtimings (C/GTK4)..."
 if [ "$(id -u)" -eq 0 ]; then
-    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean all"
+    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean-app && '$MAKE' -C '$LINUX_DIR' all"
 else
-    "$MAKE" -C "$LINUX_DIR" clean all
+    "$MAKE" -C "$LINUX_DIR" clean-app
+        "$MAKE" -C "$LINUX_DIR" all
 fi
 
 fi # end INSTALL_ONLY check
