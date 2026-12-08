@@ -117,6 +117,9 @@ static const pm_field_t gnr_dual_fields[] = {
 
 /* Single-CCD desktop/X3D, 0x620105 (9800X3D-validated by GN, ZS offsets) */
 static const pm_field_t gnr_single_fields[] = {
+    F0(PM_M_VDDG_IOD, 259, PM_U_V, 1.0f, PM_CANDIDATE, SRC_TX),
+    F0(PM_M_VDDG_CCD, 261, PM_U_V, 1.0f, PM_CANDIDATE, SRC_TX),
+    F0(PM_M_VID_AGG, 275, PM_U_V, 1.0f, PM_CANDIDATE, SRC_TX),
     F0(PM_M_PPT_LIMIT,    2,  PM_U_W,   1.0f, PM_CONFIRMED, SRC_GN),
     F0(PM_M_PPT_CURRENT,  3,  PM_U_W,   1.0f, PM_CONFIRMED, SRC_GN),
     F0(PM_M_TDC_LIMIT,    8,  PM_U_A,   1.0f, PM_CONFIRMED, SRC_GN),
@@ -442,6 +445,10 @@ static const pm_field_t matisse_8_fields[] = {
 };
 
 static const pm_field_t matisse_16_fields[] = {
+    FAC(PM_M_CORE_VOLTAGE, 163, 16, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
+        "original dual-CCD voltage slots; identity unresolved"),
+    FAC(PM_M_CORE_TEMP, 179, 16, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
+        "original dual-CCD temperature slots; identity unresolved"),
     MATISSE_GLOBALS,
     F0C(PM_M_VCORE, 40, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX, NULL),
     FA(PM_M_CORE_POWER,   147, 8, PM_U_W, 1.0f, PM_SOURCE_DOCUMENTED,

@@ -352,7 +352,11 @@ void pm_table_read_unverified(uint32_t version, const float *table, int count,
         if (f->count > 1) {
             /* Legacy Vermeer arrays have unresolved fused-slot topology.
              * Preserve raw lane order, never label these as Linux cores. */
-            if (version != 0x380804 && version != 0x380805 && version != 0x380904)
+            if (version == 0x240803) {
+                if ((f->metric == PM_M_CORE_VOLTAGE && f->index != 163) ||
+                    (f->metric == PM_M_CORE_TEMP && f->index != 179))
+                    continue;
+            } else if (version != 0x380804 && version != 0x380805 && version != 0x380904)
                 continue;
             float *dst = NULL;
             int *n = NULL;
@@ -378,7 +382,8 @@ void pm_table_read_unverified(uint32_t version, const float *table, int count,
             continue;
         switch (f->metric) {
         case PM_M_PPT_CURRENT: case PM_M_VID_AGG: case PM_M_VSOC:
-        case PM_M_VDDP: case PM_M_UCLK: case PM_M_MCLK: case PM_M_IOD_HOTSPOT: {
+        case PM_M_VDDP: case PM_M_UCLK: case PM_M_MCLK: case PM_M_IOD_HOTSPOT:
+        case PM_M_VCORE: case PM_M_VDDG_IOD: case PM_M_VDDG_CCD: {
             float v = table[f->index] * f->scale;
             if (scalar_ok(f->metric, v)) apply_scalar(out, f->metric, v);
             break;

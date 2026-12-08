@@ -1228,14 +1228,20 @@ static void refresh_ui(app_widgets_t *w)
     if (m->vddp <= 0 && uv->vddp > 0)
         set_label_fmt(w->lbl_vddp, "%.4fV (unverified)", uv->vddp);
     else SET_VOLT(w->lbl_vddp, m->vddp);
-    SET_VOLT(w->lbl_vddg_ccd, m->vddg_ccd);
-    SET_VOLT(w->lbl_vddg_iod, m->vddg_iod);
+    if (m->vddg_ccd <= 0 && uv->vddg_ccd > 0)
+        set_label_fmt(w->lbl_vddg_ccd, "%.4fV (unverified)", uv->vddg_ccd);
+    else SET_VOLT(w->lbl_vddg_ccd, m->vddg_ccd);
+    if (m->vddg_iod <= 0 && uv->vddg_iod > 0)
+        set_label_fmt(w->lbl_vddg_iod, "%.4fV (unverified)", uv->vddg_iod);
+    else SET_VOLT(w->lbl_vddg_iod, m->vddg_iod);
     SET_VOLT(w->lbl_vdd_misc, m->vdd_misc);
     SET_VOLT(w->lbl_mem_vdd,  m->mem_vdd);
     SET_VOLT(w->lbl_mem_vddq, m->mem_vddq);
     SET_VOLT(w->lbl_cpu_vddio, m->cpu_vddio);
     SET_VOLT(w->lbl_mem_vpp,  m->mem_vpp);
-    SET_VOLT(w->lbl_vcore,    m->vcore);
+    if (m->vcore <= 0 && uv->vcore > 0)
+        set_label_fmt(w->lbl_vcore, "%.4fV (unverified)", uv->vcore);
+    else SET_VOLT(w->lbl_vcore, m->vcore);
     if (m->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW", m->ppt_w);
     else if (uv->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW (unverified)", uv->ppt_w);
     else set_label_text(w->lbl_ppt, "N/A");
