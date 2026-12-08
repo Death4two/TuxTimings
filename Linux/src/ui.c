@@ -935,9 +935,11 @@ static void spd_update_labels(app_widgets_t *w, const backend_spd_entry_t *e)
 {
     char buf[600];
 
-    if (e == s_spd_cur)
+    static int prev_module = -1;
+    if (e == s_spd_cur && w->selected_module == prev_module)
         return;                     /* static data — nothing to redo */
     s_spd_cur = e;
+    prev_module = w->selected_module;
 
     if (!e || !e->decode_ok) {
         const char *err = (e && e->info.error[0])
@@ -962,8 +964,14 @@ static void spd_update_labels(app_widgets_t *w, const backend_spd_entry_t *e)
     }
     const spd_info_t *s = &e->info;
 
+    /* Use the same physical slot label as the DIMM selector. */
+    const char *slot = e->slot_label;
+    int mi = w->selected_module;
+    if (mi >= 0 && mi < w->summary.module_count &&
+        w->summary.modules[mi].slot_label[0])
+        slot = w->summary.modules[mi].slot_label;
     snprintf(buf, sizeof(buf), "SPD of module %s — %s (%d bytes)",
-             e->slot_label[0] ? e->slot_label : "?", e->source, e->image_len);
+             slot[0] ? slot : "?", e->source, e->image_len);
     set_label_text(w->lbl_spd_note, buf);
 
     if (s->base_crc.has)
@@ -1023,9 +1031,9 @@ static void spd_update_labels(app_widgets_t *w, const backend_spd_entry_t *e)
             set_label_text(w->lbl_spd_caps, "N/A");
         if (id->has_voltages)
             set_label_fmt(w->lbl_spd_volt, "%u.%03u / %u.%03u / %u.%03u V",
-                          id->vdd_nominal_mv,  id->vdd_nominal_mv % 1000,
-                          id->vddq_nominal_mv, id->vddq_nominal_mv % 1000,
-                          id->vpp_nominal_mv,  id->vpp_nominal_mv % 1000);
+                          id->vdd_nominal_mv / 1000,  id->vdd_nominal_mv % 1000,
+                          id->vddq_nominal_mv / 1000, id->vddq_nominal_mv % 1000,
+                          id->vpp_nominal_mv / 1000,  id->vpp_nominal_mv % 1000);
         else
             set_label_text(w->lbl_spd_volt, "N/A");
     } else {
