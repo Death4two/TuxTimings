@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "backend.h"
+#include "pm_layouts.h"
 #include "bench.h"
 #include "pi_bench.h"
 #include <stdio.h>
@@ -1148,8 +1149,12 @@ static void refresh_ui(app_widgets_t *w)
 
     /* Header */
     set_label_text(w->lbl_cpu_name, s->cpu.processor_name[0] ? s->cpu.processor_name : s->cpu.name);
-    set_label_fmt(w->lbl_codename, "%s  ·  SMU %s  ·  %s",
-                  s->cpu.codename, s->cpu.smu_version, s->cpu.pm_table_version);
+    unsigned int pm_version = 0;
+    bool pm_known = sscanf(s->cpu.pm_table_version, "PM table 0x%x", &pm_version) == 1;
+    set_label_fmt(w->lbl_codename, "%s  ·  SMU %s  ·  %s%s",
+                  s->cpu.codename, s->cpu.smu_version, s->cpu.pm_table_version,
+                  pm_known ? (pm_layout_lookup(pm_version) ? "" : " (unsupported table)") :
+                             " (PM table unavailable)");
     set_label_text(w->lbl_board_info, s->board.display_line);
 
     /* Module dropdown — populate once */
