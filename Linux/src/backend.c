@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "build_version.h"
 #include "pm_table.h"
 #include "dram.h"
 #include "util.h"
@@ -20,7 +19,7 @@
 
 #define SMU_PATH "/sys/kernel/ryzen_smu_drv"
 
-/* Bridge for pm_debug_emit's callback API into the debug dump buffer. */
+/* Keep the dump offset within the buffer even when vsnprintf truncates. */
 struct pm_dump_ctx { char *buf; size_t cap; size_t *off; };
 static void pm_dump_emit(void *ctx, const char *fmt, ...)
 {

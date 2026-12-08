@@ -1,20 +1,18 @@
 # Maintainer: Death4two <https://github.com/Death4two>
 pkgbase=tuxtimings
 pkgname=('tuxtimings' 'tuxtimings-dkms')
-pkgver=$(sh "${startdir:-.}/scripts/version.sh" arch)
-pkgrel=1
+pkgver=1.0.5
+pkgrel=8
 pkgdesc="AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)"
 arch=('x86_64')
 url="https://github.com/Death4two/TuxTimings"
 license=('GPL3')
-makedepends=('gcc' 'make' 'pkgconf' 'gtk4' 'gmp')
-# Build the checked-out fork/branch, never download unrelated upstream HEAD.
-source=()
-sha256sums=()
-
+makedepends=('gcc' 'pkgconf')
+source=("$pkgbase-$pkgver.tar.gz::https://github.com/Death4two/TuxTimings/archive/refs/heads/main.tar.gz")
+sha256sums=('SKIP')
 
 build() {
-    cd "$startdir/Linux"
+    cd "$srcdir/TuxTimings-main/Linux"
     # Run clean and build in separate make invocations to avoid
     # parallel builds (`MAKEFLAGS=-j…`) deleting objects while linking.
     make clean-app
@@ -23,14 +21,14 @@ build() {
 
 package_tuxtimings() {
     pkgdesc="AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)"
-    depends=('gtk4' 'gmp' 'polkit' 'dmidecode' 'kmod')
+    depends=('gtk4')
     optdepends=(
         'tuxtimings-dkms: kernel modules for accurate benchmarking and memory voltages'
         'ryzen_smu-dkms-git: kernel module for reading AMD SMN/PM tables'
         'nct6775-dkms-git: fan readings on boards with Nuvoton Super I/O (NCT6775F through NCT6799D)'
     )
 
-    cd "$startdir/Linux"
+    cd "$srcdir/TuxTimings-main/Linux"
 
     # Binary
     install -Dm755 tuxtimings "$pkgdir/opt/TuxTimings/bin/tuxtimings"
@@ -96,7 +94,7 @@ package_tuxtimings-dkms() {
     optdepends=('clang: required if your kernel was built with Clang (CachyOS, etc)')
     install=tuxtimings-dkms.install
 
-    cd "$startdir/Linux"
+    cd "$srcdir/TuxTimings-main/Linux"
 
     # aod-voltages DKMS module source
     local aod_ver

@@ -14,15 +14,14 @@ src/build_version.h: FORCE ../VERSION ../scripts/version.sh
 	@sh ../scripts/version.sh header > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
-src/ui.o src/backend.o: src/build_version.h
+src/ui.o: src/build_version.h
 
 FORCE:
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-# Header deps (.d) — without these, editing types.h/ui.h links a mixed-ABI
-# binary (stale .o files read moved struct fields — broke FANs + VCORE once).
+# Recompile objects when shared structure definitions change.
 -include $(OBJS:.o=.d)
 
 src/%.o: src/%.c

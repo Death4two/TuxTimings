@@ -154,4 +154,4 @@ This project's code was made with the assistance of [Claude](https://claude.ai/)
 
 ### Build identity
 
-The root `VERSION` file defines the application version. `sh scripts/version.sh app` displays the version and Git revision (plus `.dirty` for tracked changes); source archives without Git metadata use the base version. The footer and debug dumps include this identity. `sh scripts/version.sh deb` and `sh scripts/version.sh arch` produce package-manager-compatible versions. The bundled PKGBUILD builds the current checkout rather than downloading upstream sources; run `makepkg -si` from this repository's root.
+The root `VERSION` file defines the application version. `sh scripts/version.sh app` displays the version and Git revision (plus `.dirty` for tracked changes); source archives without Git metadata use the base version. The application footer shows the release version, with the full build identity in its tooltip. `sh scripts/version.sh deb` provides the Debian package version.

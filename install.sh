@@ -212,7 +212,7 @@ if [ "$(id -u)" -eq 0 ]; then
     su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean-app && '$MAKE' -C '$LINUX_DIR' all"
 else
     "$MAKE" -C "$LINUX_DIR" clean-app
-        "$MAKE" -C "$LINUX_DIR" all
+    "$MAKE" -C "$LINUX_DIR" all
 fi
 
 fi # end INSTALL_ONLY check
