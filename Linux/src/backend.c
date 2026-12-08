@@ -1458,8 +1458,7 @@ void backend_read_summary(system_summary_t *out)
             for (int i = 0; chips[i] && !found; i++)
                 found = find_hwmon_by_name(chips[i], tmp_path, sizeof(tmp_path));
             if (!found) {
-                const char *mods[] = {"nct6775", "nct6775_platform", "it87",
-                                      "f71882fg", "w83627hf", NULL};
+                const char *mods[] = {"nct6775", "nct6775_platform", "it87", NULL};
                 for (int i = 0; mods[i] && !found; i++) {
                     load_module(mods[i], NULL);
                     char p2[640];
