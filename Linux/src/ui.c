@@ -1132,6 +1132,18 @@ static void spd_update_for_module(app_widgets_t *w)
 
 /* ── Refresh data → UI ──────────────────────────────────────────────── */
 
+/* Legacy readings are display-only; keep the trusted value when available. */
+static void set_legacy_value(GtkWidget *label, float value, float legacy,
+                             int precision, const char *unit, const char *missing)
+{
+    if (value > 0)
+        set_label_fmt(label, "%.*f%s", precision, (double)value, unit);
+    else if (legacy > 0)
+        set_label_fmt(label, "%.*f%s *", precision, (double)legacy, unit);
+    else
+        set_label_text(label, missing);
+}
+
 static void refresh_ui(app_widgets_t *w)
 {
     backend_read_summary(&w->summary);
@@ -1183,13 +1195,9 @@ static void refresh_ui(app_widgets_t *w)
         set_label_fmt(w->lbl_speed, "%.0f MT/s", s->memory.frequency);
     else
         set_label_text(w->lbl_speed, "—");
-    if (m->mclk_mhz > 0) set_label_fmt(w->lbl_mclk, "%.0f MHz", m->mclk_mhz);
-    else if (uv->mclk_mhz > 0) set_label_fmt(w->lbl_mclk, "%.0f MHz (unverified)", uv->mclk_mhz);
-    else set_label_text(w->lbl_mclk, "N/A");
+    set_legacy_value(w->lbl_mclk, m->mclk_mhz, uv->mclk_mhz, 0, " MHz", "N/A");
     set_label_fmt(w->lbl_fclk, "%.0f MHz", m->fclk_mhz);
-    if (m->uclk_mhz > 0) set_label_fmt(w->lbl_uclk, "%.0f MHz", m->uclk_mhz);
-    else if (uv->uclk_mhz > 0) set_label_fmt(w->lbl_uclk, "%.0f MHz (unverified)", uv->uclk_mhz);
-    else set_label_text(w->lbl_uclk, "N/A");
+    set_legacy_value(w->lbl_uclk, m->uclk_mhz, uv->uclk_mhz, 0, " MHz", "N/A");
     set_label_fmt(w->lbl_bclk, "%.1f MHz", m->bclk_mhz);
     set_label_text(w->lbl_gdm, d ? (d->t.gdm_enabled ? "True" : "False") : "N/A");
     set_label_text(w->lbl_powerdown, d ? (d->t.power_down_enabled ? "True" : "False") : "N/A");
@@ -1222,29 +1230,17 @@ static void refresh_ui(app_widgets_t *w)
     ((val) > 0 ? set_label_fmt((lbl), "%.4fV", (val)) : set_label_text((lbl), "—"))
 
     /* Voltages */
-    if (m->vsoc <= 0 && uv->vsoc > 0)
-        set_label_fmt(w->lbl_vsoc, "%.4fV (unverified)", uv->vsoc);
-    else SET_VOLT(w->lbl_vsoc, m->vsoc);
-    if (m->vddp <= 0 && uv->vddp > 0)
-        set_label_fmt(w->lbl_vddp, "%.4fV (unverified)", uv->vddp);
-    else SET_VOLT(w->lbl_vddp, m->vddp);
-    if (m->vddg_ccd <= 0 && uv->vddg_ccd > 0)
-        set_label_fmt(w->lbl_vddg_ccd, "%.4fV (unverified)", uv->vddg_ccd);
-    else SET_VOLT(w->lbl_vddg_ccd, m->vddg_ccd);
-    if (m->vddg_iod <= 0 && uv->vddg_iod > 0)
-        set_label_fmt(w->lbl_vddg_iod, "%.4fV (unverified)", uv->vddg_iod);
-    else SET_VOLT(w->lbl_vddg_iod, m->vddg_iod);
+    set_legacy_value(w->lbl_vsoc, m->vsoc, uv->vsoc, 4, "V", "—");
+    set_legacy_value(w->lbl_vddp, m->vddp, uv->vddp, 4, "V", "—");
+    set_legacy_value(w->lbl_vddg_ccd, m->vddg_ccd, uv->vddg_ccd, 4, "V", "—");
+    set_legacy_value(w->lbl_vddg_iod, m->vddg_iod, uv->vddg_iod, 4, "V", "—");
     SET_VOLT(w->lbl_vdd_misc, m->vdd_misc);
     SET_VOLT(w->lbl_mem_vdd,  m->mem_vdd);
     SET_VOLT(w->lbl_mem_vddq, m->mem_vddq);
     SET_VOLT(w->lbl_cpu_vddio, m->cpu_vddio);
     SET_VOLT(w->lbl_mem_vpp,  m->mem_vpp);
-    if (m->vcore <= 0 && uv->vcore > 0)
-        set_label_fmt(w->lbl_vcore, "%.4fV (unverified)", uv->vcore);
-    else SET_VOLT(w->lbl_vcore, m->vcore);
-    if (m->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW", m->ppt_w);
-    else if (uv->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW (unverified)", uv->ppt_w);
-    else set_label_text(w->lbl_ppt, "N/A");
+    set_legacy_value(w->lbl_vcore, m->vcore, uv->vcore, 4, "V", "—");
+    set_legacy_value(w->lbl_ppt, m->ppt_w, uv->ppt_w, 1, "W", "N/A");
 
     /* Primary timings (selected UMC channel) */
     set_u(w->lbl_tcl, d, d ? d->t.tcl : 0);
@@ -1476,9 +1472,7 @@ static void refresh_ui(app_widgets_t *w)
     set_label_text(w->lbl_footer_type, mem_str);
 
     /* CPU tab — VID + ONE merged per-core table (all cells N/A-safe) */
-    if (m->vid <= 0 && uv->vid > 0)
-        set_label_fmt(w->lbl_vid, "%.4fV (unverified)", uv->vid);
-    else SET_VOLT(w->lbl_vid, m->vid);
+    set_legacy_value(w->lbl_vid, m->vid, uv->vid, 4, "V", "—");
     {
         int cnt = m->core_temps_count;
         if (m->core_usage_count    > cnt) cnt = m->core_usage_count;
@@ -1551,7 +1545,7 @@ static void refresh_ui(app_widgets_t *w)
         if (m->has_tccd1)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd1: %.1f\xC2\xB0""C  ", m->tccd1_c);
         if (m->has_tccd2)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd2: %.1f\xC2\xB0""C  ", m->tccd2_c);
         if (m->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f\xC2\xB0""C  ", m->iod_hotspot_c);
-        else if (uv->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f C (unverified)  ", uv->iod_hotspot_c);
+        else if (uv->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f\xC2\xB0""C *  ", uv->iod_hotspot_c);
         for (int c = 0; c < 2; c++)
             if (m->has_ccd_local[c])
                 toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "CCD%d Local: %.1f\xC2\xB0""C  ", c+1, m->ccd_local_c[c]);
@@ -1568,7 +1562,7 @@ static void refresh_ui(app_widgets_t *w)
         util[0] = '\0';
 
         if (m->ppt_w > 0.0f)    snprintf(cur, sizeof(cur), "%.1fW", (double)m->ppt_w);
-        else if (uv->ppt_w > 0.0f) snprintf(cur, sizeof(cur), "%.1fW (unverified)", (double)uv->ppt_w);
+        else if (uv->ppt_w > 0.0f) snprintf(cur, sizeof(cur), "%.1fW *", (double)uv->ppt_w);
         else                    snprintf(cur, sizeof(cur), "N/A");
         if (m->has_ppt_limit) {
             snprintf(lim, sizeof(lim), "%.0fW", (double)m->ppt_limit_w);
@@ -1629,7 +1623,7 @@ static void refresh_ui(app_widgets_t *w)
 
     /* Show legacy arrays separately: slot order is not physical core order. */
     {
-        GString *slots = g_string_new("Unverified PM slots (not Linux core IDs):");
+        GString *slots = g_string_new("PM slots * (not Linux core IDs):");
         int n = MAX(uv->core_voltages_count, uv->core_temps_count);
         for (int i = 0; i < n; i++) {
             if (uv->core_voltages[i] <= 0 && uv->core_temps_c[i] <= 0) continue;
@@ -2006,6 +2000,9 @@ static void on_activate(GtkApplication *app, gpointer user_data)
 
 
     gtk_box_append(GTK_BOX(main_box), notebook);
+    GtkWidget *legend = make_label("* Unverified legacy PM table mapping.", "footer-muted");
+    gtk_label_set_wrap(GTK_LABEL(legend), TRUE);
+    gtk_box_append(GTK_BOX(main_box), legend);
 
     /* Initial data load */
     refresh_ui(w);
