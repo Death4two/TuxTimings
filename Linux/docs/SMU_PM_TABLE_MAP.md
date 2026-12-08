@@ -38,18 +38,20 @@ parse `LAYOUT()`/`F0`/`FA` rows — keep both in sync).
   by an independent source with coherent behaviour. Shown in the GUI.
 - **documented** — published for exactly this table version by a reference
   implementation, not independently re-validated. Shown in the GUI.
-- **CANDIDATE** — plausible only; never in the GUI, debug output labels it.
-- **CONFLICTED** — sources disagree; never in the GUI, the debug output
-  names the clash.
+- **CANDIDATE** — plausible only; not normal telemetry.
+- **CONFLICTED** — sources disagree; not normal telemetry.
 
 ## GUI-visible vs debug-only rules
 
-Candidates and conflicted fields never reach `smu_metrics_t` (see
-`pm_table_decode()`). Notably: the per-core clock block on 0x621202 (349 — see conflict 8), unverified CCD
-temperature lanes, per-core residency on 0x620105, vsoc on
-Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
-0x540104, `vddp` on 0x620105, and the author's legacy zone-0 “PPT” on Zen 2/3
-(where GN's RAPL-corroborated “socket power” occupies the same index).
+Confirmed and documented values take priority. Selected legacy scalar
+readings (PPT, VID, VSOC, VDDP, UCLK, MCLK and IOD temperature) can be
+displayed with an explicit unverified label when normal values are absent.
+The separate `pm_table_read_unverified()` output is never used for derived
+telemetry or hardware decisions. Legacy Vermeer voltage/temperature blocks
+are shown as raw slots, not Linux core IDs, preserving the original 16/16/6
+lane ranges. Other uncertain fields remain excluded from normal telemetry.
+Unknown PM table versions are identified in the GUI; OS cpufreq remains
+available as a core-clock fallback.
 
 ## Supported layouts (85 versions)
 
@@ -86,7 +88,7 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 | `0x00380804` | 2212 | Vermeer Dual-CCD (older BIOS) | Vermeer | 8/16 | package+per-core |
 | `0x00380805` | 2288 | Vermeer Dual-CCD (newer BIOS) | Vermeer | 8/16 | package+per-core |
 | `0x00380904` | 1444 | Vermeer Single-CCD (older BIOS) | Vermeer | 8/8 | package+per-core |
-| `0x00380905` | 1488 | Vermeer Single-CCD (newer BIOS) | Vermeer | 8/6 (slotmap) | package+per-core |
+| `0x00380905` | 1488 | Vermeer Single-CCD (newer BIOS) | Vermeer | 8/8 (dynamic slots) | package+per-core |
 | `0x003F0000` | 1964 | Van Gogh (Steam Deck) | Van Gogh | 2/2 | package+per-core |
 | `0x00400001` | 2320 | Cezanne 01-rev | Cezanne | 8/8 | package/clocks |
 | `0x00400002` | 2344 | Cezanne 02-rev | Cezanne | 8/8 | package/clocks |
@@ -152,7 +154,7 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 3. **Index 11** — GN 9800X3D/9950X3D: Tctl (k10temp-matched, confirmed for
    0x6201xx/0x6202xx). TX author: “IOD hotspot” everywhere. LHM 0x1E0004:
    “EDC”. Vermeer fixture reads 1.09 at index 11 (a voltage, not °C).
-   → Tctl confirmed on Granite; CONFLICTED everywhere else.
+   → Tctl confirmed on Granite and Raphael 0x540104; other legacy IOD mappings remain conflicted.
 4. **Socket power** — TX used index 220 on Granite (321 W at idle — the
    plausibility failure that motivated this audit). GN: 26 on 0x620205
    (≈PPT current at idle), 20 on 0x620105, 1 on 0x380905 (RAPL-corroborated).
@@ -168,7 +170,7 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
    where unresolved; documented where ZS+TX agree (0x540004, 0x620205, 400005).
 7. **uclk/mclk order** — Matisse: ZS 49/50 vs TX+LHM 50/51 → resolved 2:1 to
    TX+LHM, ZS minority recorded on the field. Raphael single-CCD: ZS 74/78 vs
-   TX 78/74 — indistinguishable at UCLK=MCLK 1:1 → CONFLICTED.
+   TX 78/74 — indistinguishable at UCLK=MCLK 1:1. For 0x540104 use the published ZS order (documented, not independently verified at 2:1).
 8. **Block at 349 on 0x620205/0x621202** — 0x620205 confirmed on 9950X: pinned loads on both CCDs agree with APERF/MPERF within 1–5 MHz; idle semantics remain unresolved. Block 365 agrees with effective frequency under rapid duty cycling (2353 vs 2347 MHz at 40.98% busy); measurement window remains unknown. 0x621202 remains unverified.
 
 9. **0x620105 residency lanes** — ZM publishes C0=357/CC1=365/CC6=341; GN
@@ -205,9 +207,9 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
   boost-limit globals** — no published offsets in any listed source for the
   relevant tables; metric ids exist, no layout references them (unavailable,
   never guessed).
-- Per-core blocks on down-binned parts: the fused-slot map is validated
-  against the live table; a mismatch refuses per-core output (5600X fixture
-  covered by unit tests; other SKUs need real dumps).
+- For 0x380905, infer active slots from consistent power, voltage and clock
+  blocks and require the physical core count to match. The real 5600X fixture
+  and synthetic eight-core topology are covered; other SKUs need real dumps.
 
 ## Required real-hardware validation (promote documented → confirmed)
 
@@ -635,8 +637,8 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 | CLDO_VDDG_IOD | 138 | 0x228 | 1 | documented |  |
 | CLDO_VDDG_CCD | 139 | 0x22C | 1 | documented |  |
 | VCORE | 40 | 0x0A0 | 1 | documented | 805 revision uses 39 |
-| Core Voltage | 185 | 0x2E4 | 8 | CONFLICTED | ZS power base 0x24C/147 + ZM block order predict volt=155/temp=163; author used 185/201 — unresolved for dual-CCD parts |
-| Core Temp | 201 | 0x324 | 8 | CONFLICTED | see CORE_VOLTAGE conflict |
+| Core Voltage | 185 | 0x2E4 | 16 | CONFLICTED | ZS power base 0x24C/147 + ZM block order predict volt=155/temp=163; author used 185/201 — unresolved for dual-CCD parts |
+| Core Temp | 201 | 0x324 | 16 | CONFLICTED | see CORE_VOLTAGE conflict |
 
 ### `0x00380805` — Vermeer Dual-CCD (newer BIOS)
 > per-core voltage/temp conflicted; fused-slot layout unknown
@@ -655,8 +657,8 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 | CLDO_VDDG_IOD | 138 | 0x228 | 1 | documented |  |
 | CLDO_VDDG_CCD | 139 | 0x22C | 1 | documented |  |
 | VCORE | 39 | 0x09C | 1 | documented |  |
-| Core Voltage | 188 | 0x2F0 | 8 | CONFLICTED | ZS 0x2B0/172 power + ZM pattern predict volt=180/temp=188; author 188/204 — unresolved for dual-CCD parts |
-| Core Temp | 204 | 0x330 | 8 | CONFLICTED | see CORE_VOLTAGE conflict |
+| Core Voltage | 188 | 0x2F0 | 16 | CONFLICTED | ZS 0x2B0/172 power + ZM pattern predict volt=180/temp=188; author 188/204 — unresolved for dual-CCD parts |
+| Core Temp | 204 | 0x330 | 16 | CONFLICTED | see CORE_VOLTAGE conflict |
 
 ### `0x00380904` — Vermeer Single-CCD (older BIOS)
 > per-core voltage/temp conflicted
@@ -675,11 +677,11 @@ Vermeer/Cezanne/Renoir/Phoenix, uclk/mclk order on Matisse and
 | CLDO_VDDG_IOD | 138 | 0x228 | 1 | documented |  |
 | CLDO_VDDG_CCD | 139 | 0x22C | 1 | documented |  |
 | VCORE | 40 | 0x0A0 | 1 | documented |  |
-| Core Voltage | 177 | 0x2C4 | 8 | CONFLICTED | ZS power 0x2A4/169 + pattern predict volt=177/temp=185; author 177/183 — temp disagrees |
-| Core Temp | 183 | 0x2DC | 8 | CONFLICTED | see CORE_VOLTAGE conflict |
+| Core Voltage | 177 | 0x2C4 | 6 | CONFLICTED | ZS power 0x2A4/169 + pattern predict volt=177/temp=185; author 177/183 — temp disagrees |
+| Core Temp | 183 | 0x2DC | 6 | CONFLICTED | see CORE_VOLTAGE conflict |
 
 ### `0x00380905` — Vermeer Single-CCD (newer BIOS)
-> gnr-smu 5600X live-validated; decoder must re-check the fused slot map against the live table and refuse per-core on mismatch
+> gnr-smu 5600X live-validated; dynamic slot detection requires consistent blocks and physical core count
 
 | Metric | Index | Byte offset | Lanes | Confidence | Conflict / note |
 |---|---:|---:|---:|---|---|
@@ -1270,10 +1272,18 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | CC6 Residency | 349 | 0x574 | 8 | documented | Source offset corrected; CC1/CC6 semantics pending workload validation |
 
 ### `0x00540104` — Raphael Single-CCD / Dragon Range
-> uclk/mclk order and vddp index conflicted
+> published UCLK/MCLK order (2:1 untested); VDDP remains conflicted
 
 | Metric | Index | Byte offset | Lanes | Confidence | Conflict / note |
 |---|---:|---:|---:|---|---|
+| PPT Limit | 2 | 0x008 | 1 | confirmed | Raphael hardware data |
+| PPT Current | 3 | 0x00C | 1 | confirmed | Raphael hardware data |
+| TDC Limit | 8 | 0x020 | 1 | confirmed | Raphael hardware data |
+| TDC Current | 9 | 0x024 | 1 | confirmed | Raphael hardware data |
+| Thermal Limit | 10 | 0x028 | 1 | confirmed | Raphael hardware data |
+| Tctl | 11 | 0x02C | 1 | confirmed | Raphael hardware data |
+| VDDCR_SOC | 52 | 0x0D0 | 1 | documented | SVI3 measured rail |
+| VID | 275 | 0x44C | 1 | CANDIDATE | legacy TX |
 | FCLK | 70 | 0x118 | 1 | documented |  |
 | VDDCR_SOC | 82 | 0x148 | 1 | CONFLICTED | ZS VDDCR_SOC=0xD0/52 (SVI3 measured rail); author used 82 |
 | CLDO_VDDG_IOD | 259 | 0x40C | 1 | documented |  |
@@ -1290,8 +1300,8 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | SVI3 MISC Volt | 57 | 0x0E4 | 1 | documented |  |
 | SVI3 MISC Current | 58 | 0x0E8 | 1 | confirmed | Two snapshots; power / voltage |
 | SVI3 MISC Power | 59 | 0x0EC | 1 | confirmed | Two snapshots; V×I and index 22 |
-| UCLK | 78 | 0x138 | 1 | CONFLICTED | ZS 0x128/74=UCLK,0x138/78=MCLK; author swapped them (1:1 UCLK=2x? indistinguishable at 1:1 — unresolved) |
-| MCLK | 74 | 0x128 | 1 | CONFLICTED | see UCLK conflict |
+| UCLK | 74 | 0x128 | 1 | documented | ZS order; 2:1 untested |
+| MCLK | 78 | 0x138 | 1 | documented | ZS order; 2:1 untested |
 | CLDO_VDDP | 269 | 0x434 | 1 | CONFLICTED | ZS CLDO_VDDP=0x430/268 |
 | VCORE | 271 | 0x43C | 1 | documented |  |
 | Core Power | 293 | 0x494 | 8 | documented |  |
