@@ -567,7 +567,11 @@ static void test_pm_raphael_7700(void)
         EXPECT(m.core_res_count == 8,"7700 residency count %d",m.core_res_count);
         for (int i=0;i<8;i++) {
             EXPECT(fabsf(m.core_cc6_pct[i]-b349[d][i])<0.001f,"7700 snapshot %d core %d third lane",d,i);
-            EXPECT(fabsf(m.core_c0_pct[i]+m.core_cc1_pct[i]+m.core_cc6_pct[i]-100.0f)<0.001f,"7700 snapshot %d core %d residency sum",d,i);
+            EXPECT(fabsf(m.core_c0_pct[i]-c0[d][i])<0.001f,"7700 snapshot %d core %d C0 lane",d,i);
+            EXPECT(fabsf(m.core_cc1_pct[i]-b341[d][i])<0.001f,"7700 snapshot %d core %d CC1 lane",d,i);
+            /* Real SMU snapshots need not sum to exactly 100 percent.
+             * Snapshot 1/core 5 sums to 100.001070 before float rounding. */
+            EXPECT(fabsf(m.core_c0_pct[i]+m.core_cc1_pct[i]+m.core_cc6_pct[i]-100.0f)<0.01f,"7700 snapshot %d core %d residency sum",d,i);
         }
         for (int j=0;j<4;j++) {
             bool found=false;
