@@ -23,7 +23,7 @@ void pm_table_read(uint32_t version, const float *table, int count,
  * (normal telemetry); selected legacy readings are exposed separately by
  * pm_table_read_unverified for explicitly marked display only.
  * core_refused (optional): 1 when per-core blocks were refused because the
- * live table disagreed with the layout's published fused-slot mapping.
+ * live table did not establish a consistent active-slot mapping.
  * Returns the selected layout, or NULL when the version is unsupported.
  */
 const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int count,

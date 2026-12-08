@@ -127,7 +127,7 @@ typedef struct {
 
 /* Per-core slot width: per-core blocks have `core_slots` lanes, which may
  * exceed physical core count (fused parts) and may not map 1:1 to Linux
- * cores (down-binned parts). See core_slots remapping below. */
+ * cores (down-binned parts). */
 typedef struct {
     uint32_t      version;        /* exact PM table version, no fallbacks */
     uint32_t      size_bytes;     /* expected size (0 = not published)    */
@@ -136,7 +136,6 @@ typedef struct {
     int8_t        smu_codename;   /* ryzen_smu 'codename' value, -1 = any */
     uint8_t       core_slots;     /* lanes in per-core blocks (8/16)      */
     uint8_t       max_cores;      /* physical cores this layout serves    */
-    const uint8_t *core_slot_map; /* core_slots remap or NULL = identity  */
     const pm_field_t *fields;
     size_t        field_count;
     const char   *note;           /* provenance / restriction notes       */

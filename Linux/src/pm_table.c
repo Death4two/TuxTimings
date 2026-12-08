@@ -109,17 +109,9 @@ static const pm_field_t *find_field(const pm_layout_t *L, uint16_t m)
     return NULL;
 }
 
-/*
- * Build the slot → core map.
- *  - With an explicit slot map (5600X-style down-binned parts): verify the
- *    live table matches — fused slots must read exactly 0.0 in the
- *    power/voltage/clock blocks and mapped slots non-zero (gnr-smu's
- *    empirically stable invariant). Mismatch → refuse per-core entirely.
- *  - Without one: a slot counts as present unless any decoded liveness
- *    block (power/voltage/clock) reads exactly 0 there.
- * Never equates SMU slots with logical CPU numbers: Linux cores are
- * numbered by ascending present-slot order (validated on 5600X by gnr-smu).
- */
+/* Infer live SMU slots from trusted fields; never assume a fixed fuse
+ * pattern. Only 0x380905 has a validated three-block liveness invariant.
+ * Ascending live-slot order is not independently verified on every CPU. */
 static bool build_core_map(const pm_layout_t *L, const float *t, int count,
                            int physical_cores, core_map_t *cm)
 {
@@ -135,28 +127,11 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
     const pm_field_t *f_c = find_field(L, PM_M_CORE_CLK);
 
     for (int s = 0; s < slots; s++) {
-        int in_map = 1;
-        if (L->core_slot_map) {
-            in_map = 0;
-            for (int i = 0; i < L->max_cores; i++)
-                if (L->core_slot_map[i] == (uint8_t)s) { in_map = 1; break; }
-        }
         float p = f_p ? slot_lane(t, count, f_p->index + s * f_p->stride) : NANV;
         float v = f_v ? slot_lane(t, count, f_v->index + s * f_v->stride) : NANV;
         float c = f_c ? slot_lane(t, count, f_c->index + s * f_c->stride) : NANV;
 
-        if (L->core_slot_map) {
-            if (in_map) {
-                if ((f_p && !(isfinite(p) && p != 0.0f))) return false;
-                if ((f_v && !(isfinite(v) && v != 0.0f))) return false;
-                if ((f_c && !(isfinite(c) && c != 0.0f))) return false;
-            } else {
-                if ((f_p && isfinite(p) && p != 0.0f))  return false;
-                if ((f_v && isfinite(v) && v != 0.0f))  return false;
-                if ((f_c && isfinite(c) && c != 0.0f))  return false;
-            }
-        }
-        int present = in_map;
+        int present;
         if (L->version == 0x380905) {
             /* The 5600X fixture establishes the lane layout, not a universal
              * fuse pattern. Require agreement across all three blocks. */
@@ -165,7 +140,7 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
             bool active = p > 0.0f && v > 0.0f && c > 0.0f;
             if (!absent && !active) return false;
             present = active;
-        } else if (present && !L->core_slot_map) {
+        } else {
             /* A sleeping core may have zero power or clock. Only treat a
              * slot as absent when no trusted liveness lane is positive. */
             present = (f_p && lane_ok(PM_M_CORE_POWER, p) && p > 0) ||
@@ -275,7 +250,7 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
     for (size_t i = 0; i < L->field_count; i++) {
         const pm_field_t *f = &L->fields[i];
 
-        /* candidates/conflicted: never in metrics, debug table only */
+        /* Unverified fields are handled by the separate display-only path. */
         if (f->confidence == PM_CANDIDATE || f->confidence == PM_CONFLICTED)
             continue;
 
@@ -354,7 +329,7 @@ void pm_table_read_unverified(uint32_t version, const float *table, int count,
             (f->confidence != PM_CANDIDATE && f->confidence != PM_CONFLICTED))
             continue;
         if (f->count > 1) {
-            /* Legacy Vermeer arrays have unresolved fused-slot topology.
+            /* Legacy Vermeer and Matisse arrays have unresolved slot topology.
              * Preserve raw lane order, never label these as Linux cores. */
             if (version == 0x240803) {
                 if ((f->metric == PM_M_CORE_VOLTAGE && f->index != 163) ||
