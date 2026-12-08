@@ -1,3 +1,4 @@
+#include <stddef.h>
 /*
  * test_decode.c — unit tests for the pure register decoder (dram_decode.c).
  * Synthetic register values, expected ZenStates-Core semantics. Build & run:
@@ -639,8 +640,228 @@ static void test_pm_unverified_legacy(void)
     EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified unknown table");
 }
 
+/* Baseline: upstream ffd12bf Linux/src/pm_table.c, all 15 explicit versions.
+ * Corrected indices and confidence paths are pinned here, independently of
+ * runtime registry traversal. Synthetic inputs do not validate sensor identity.
+ * Intentionally excluded: RAPHAEL_540104:SOCKET_POWER, RAPHAEL_540004:IOD_HOTSPOT, RAPHAEL_540004:SOCKET_POWER (no defensible replacement). */
+static void test_all_legacy_scalar_maps(void)
+{
+#define LEGACY_SCALAR(ver, idx, field, value, uv) \
+    {ver, idx, offsetof(smu_metrics_t, field), value, uv, #field}
+    static const struct {
+        uint32_t version; int index; size_t offset; float value;
+        bool unverified; const char *name;
+    } cases[] = {
+        /* VERMEER_380804 */
+        LEGACY_SCALAR(0x380804, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x380804, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380804, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380804, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380804, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380804, 137, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x380804, 138, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x380804, 139, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x380804, 40, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x380804, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x380804, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x380804, 29, package_power_w, 45.0f, false),
+        /* VERMEER_380805 */
+        LEGACY_SCALAR(0x380805, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x380805, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380805, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380805, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380805, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380805, 137, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x380805, 138, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x380805, 139, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x380805, 39, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x380805, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x380805, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x380805, 29, package_power_w, 45.0f, false),
+        /* VERMEER_380904 */
+        LEGACY_SCALAR(0x380904, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x380904, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380904, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380904, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380904, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380904, 137, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x380904, 138, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x380904, 139, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x380904, 40, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x380904, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x380904, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x380904, 29, package_power_w, 45.0f, false),
+        /* VERMEER_380905 */
+        LEGACY_SCALAR(0x380905, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x380905, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380905, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380905, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x380905, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380905, 137, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x380905, 138, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x380905, 139, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x380905, 39, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x380905, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x380905, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x380905, 1, package_power_w, 45.0f, false),
+        /* CEZANNE_400005 */
+        LEGACY_SCALAR(0x400005, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x400005, 409, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x400005, 410, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x400005, 411, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x400005, 102, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x400005, 565, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x400005, 98, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x400005, 28, vid, 1.1f, false),
+        LEGACY_SCALAR(0x400005, 5, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x400005, 38, package_power_w, 45.0f, false),
+        /* RAPHAEL_540104 */
+        LEGACY_SCALAR(0x540104, 11, tctl_c, 45.0f, false),
+        LEGACY_SCALAR(0x540104, 70, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540104, 74, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540104, 78, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540104, 52, vsoc, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 259, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 261, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 269, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x540104, 271, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 275, vid, 1.1f, true),
+        LEGACY_SCALAR(0x540104, 3, ppt_w, 45.0f, false),
+        /* RAPHAEL_540004 */
+        LEGACY_SCALAR(0x540004, 56, vdd_misc, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 70, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540004, 74, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540004, 78, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x540004, 82, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x540004, 259, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 261, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 268, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 271, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 275, vid, 1.1f, true),
+        LEGACY_SCALAR(0x540004, 3, ppt_w, 45.0f, true),
+        /* MATISSE_240903 */
+        LEGACY_SCALAR(0x240903, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x240903, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240903, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240903, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240903, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x240903, 125, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x240903, 126, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x240903, 39, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x240903, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x240903, 1, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x240903, 29, package_power_w, 45.0f, false),
+        /* MATISSE_240803 */
+        LEGACY_SCALAR(0x240803, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x240803, 48, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240803, 50, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240803, 51, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x240803, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x240803, 125, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x240803, 126, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x240803, 40, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x240803, 10, vid, 1.1f, false),
+        LEGACY_SCALAR(0x240803, 1, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x240803, 29, package_power_w, 45.0f, false),
+        /* RENOIR_370003 */
+        LEGACY_SCALAR(0x370003, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x370003, 371, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370003, 372, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370003, 373, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370003, 101, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x370003, 527, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x370003, 97, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x370003, 28, vid, 1.1f, false),
+        LEGACY_SCALAR(0x370003, 5, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x370003, 38, package_power_w, 45.0f, false),
+        /* RENOIR_370005 */
+        LEGACY_SCALAR(0x370005, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x370005, 378, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370005, 379, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370005, 380, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x370005, 101, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x370005, 534, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x370005, 97, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x370005, 28, vid, 1.1f, false),
+        LEGACY_SCALAR(0x370005, 5, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x370005, 38, package_power_w, 45.0f, false),
+        /* GRANITE_620205 */
+        LEGACY_SCALAR(0x620205, 11, tctl_c, 45.0f, false),
+        LEGACY_SCALAR(0x620205, 58, vdd_misc, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 71, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620205, 75, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620205, 79, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620205, 83, vsoc, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 259, vddg_iod, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 261, vddg_ccd, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 269, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 271, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 19, vid, 1.1f, false),
+        LEGACY_SCALAR(0x620205, 3, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x620205, 26, package_power_w, 45.0f, false),
+        /* GRANITE_620105 */
+        LEGACY_SCALAR(0x620105, 11, tctl_c, 45.0f, false),
+        LEGACY_SCALAR(0x620105, 58, vdd_misc, 1.1f, false),
+        LEGACY_SCALAR(0x620105, 71, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620105, 75, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620105, 79, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x620105, 83, vsoc, 1.1f, false),
+        LEGACY_SCALAR(0x620105, 259, vddg_iod, 1.1f, true),
+        LEGACY_SCALAR(0x620105, 261, vddg_ccd, 1.1f, true),
+        LEGACY_SCALAR(0x620105, 269, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x620105, 18, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x620105, 275, vid, 1.1f, true),
+        LEGACY_SCALAR(0x620105, 3, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x620105, 20, package_power_w, 45.0f, false),
+        /* RAVEN_1E0004 */
+        LEGACY_SCALAR(0x1E0004, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x1E0004, 166, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x1E0004, 167, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x1E0004, 168, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x1E0004, 65, vsoc, 1.1f, false),
+        LEGACY_SCALAR(0x1E0004, 60, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x1E0004, 61, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x1E0004, 57, vid, 1.1f, false),
+        LEGACY_SCALAR(0x1E0004, 5, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x1E0004, 38, package_power_w, 45.0f, false),
+        /* HAWK_POINT_4C0009 */
+        LEGACY_SCALAR(0x4C0009, 89, fclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x4C0009, 93, uclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x4C0009, 97, mclk_mhz, 1600.0f, false),
+        LEGACY_SCALAR(0x4C0009, 101, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x4C0009, 477, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x4C0009, 28, vid, 1.1f, false),
+        LEGACY_SCALAR(0x4C0009, 3, ppt_w, 45.0f, false),
+        LEGACY_SCALAR(0x4C0009, 38, package_power_w, 45.0f, false),
+    };
+#undef LEGACY_SCALAR
+    float table[1024];
+    smu_metrics_t normal, uv;
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
+        memset(table, 0, sizeof(table));
+        table[cases[i].index] = cases[i].value;
+        pm_table_read(cases[i].version, table, 1024, 16, &normal);
+        pm_table_read_unverified(cases[i].version, table, 1024, &uv);
+        float actual, trusted;
+        memcpy(&trusted, (const char *)&normal + cases[i].offset, sizeof(trusted));
+        memcpy(&actual, (const char *)(cases[i].unverified ? &uv : &normal) + cases[i].offset, sizeof(actual));
+        EXPECT(fabsf(actual-cases[i].value)<0.001f, "legacy %x %s index %d", cases[i].version,cases[i].name,cases[i].index);
+        if (cases[i].unverified)
+            EXPECT(trusted == 0.0f, "legacy %x %s isolated", cases[i].version,cases[i].name);
+    }
+    memset(table, 0, sizeof(table));
+    for (int j=0; j<16; j++) { table[163+j]=1.0f+j*0.01f; table[179+j]=40.0f+j; }
+    pm_table_read_unverified(0x240803, table, 1024, &uv);
+    EXPECT(uv.core_voltages_count==16 && uv.core_temps_count==16, "Matisse dual CCD legacy counts");
+    for (int j=0; j<16; j++) {
+        EXPECT(fabsf(uv.core_voltages[j]-table[163+j])<0.001f, "Matisse voltage slot %d", j);
+        EXPECT(fabsf(uv.core_temps_c[j]-table[179+j])<0.001f, "Matisse temp slot %d", j);
+    }
+}
+
 int main(void)
 {
+    test_all_legacy_scalar_maps();
     test_pm_unverified_legacy();
     test_ddr5_primary();
     test_absent_channel();
