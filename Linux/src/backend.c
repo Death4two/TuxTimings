@@ -494,7 +494,8 @@ static void read_total_memory(char *buf, size_t sz)
 static mem_type_t mem_type_for_codename(int idx)
 {
     switch (idx) {
-    case 23: return MEM_DDR5;
+    case 20: case 21: case 22: case 23: case 24: return MEM_DDR5;
+    case 2: case 3: case 7: case 8: case 14: case 16: case 17:
     case 4: case 9: case 10: case 12: case 18: case 19:
         return MEM_DDR4;
     default: return MEM_UNKNOWN;
@@ -1532,9 +1533,11 @@ void backend_read_summary(system_summary_t *out)
 
     /* DRAM timings — one entry per probed UMC instance (Zen 5: UMC0/UMC1) */
     {
-        bool is_ddr5 = (codename_idx >= 20 && codename_idx <= 24);
+        mem_type_t mem_type = mem_type_for_codename(codename_idx);
+        bool is_ddr5 = mem_type == MEM_DDR5;
         float mem_hint = out->metrics.mclk_mhz > 0.0f ? out->metrics.mclk_mhz * 2.0f : 0.0f;
-        dram_read_channels(is_ddr5, mem_hint, out->metrics.bclk_mhz,
+        if (mem_type != MEM_UNKNOWN)
+            dram_read_channels(is_ddr5, mem_hint, out->metrics.bclk_mhz,
                            out->channels, &out->channel_count);
         out->present_channels = 0;
         for (int i = 0; i < out->channel_count; i++)
@@ -1940,10 +1943,11 @@ char *backend_read_debug_dump(void)
     DUMP("\n=== DRAM / UMC ===\n");
     {
         int codename_idx = read_codename_index();
-        bool is_ddr5 = (codename_idx >= 20 && codename_idx <= 24);
+        mem_type_t mem_type = mem_type_for_codename(codename_idx);
+        bool is_ddr5 = mem_type == MEM_DDR5;
         DUMP("CPU:            %s (SMU codename %d, %s)\n",
              map_codename(codename_idx), codename_idx,
-             is_ddr5 ? "DDR5 class" : "DDR4 class");
+             is_ddr5 ? "DDR5 class" : mem_type == MEM_DDR4 ? "DDR4 class" : "unsupported memory controller");
         bool patch_ok = false;
         uint32_t patch = read_msr_u32(0x8B, &patch_ok);
         if (patch_ok)
@@ -1952,7 +1956,9 @@ char *backend_read_debug_dump(void)
         else
             DUMP("Patch level:    N/A (MSR 0x8B unreadable)\n");
 
-        if (!dram_smn_open()) {
+        if (mem_type == MEM_UNKNOWN) {
+            DUMP("UMC decoding unsupported for this codename\n");
+        } else if (!dram_smn_open()) {
             DUMP("SMN:            UNAVAILABLE (%s not readable)\n", "/sys/kernel/ryzen_smu_drv/smn");
         } else {
             static dram_channel_t chans[MAX_UMC_CHANNELS];
