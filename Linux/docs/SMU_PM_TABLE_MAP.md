@@ -44,12 +44,12 @@ parse `LAYOUT()`/`F0`/`FA` rows — keep both in sync).
 ## GUI-visible vs debug-only rules
 
 Confirmed and documented values take priority. Selected legacy scalar
-readings (PPT, VID, VSOC, VDDP, UCLK, MCLK and IOD temperature) can be
+readings (PPT, VID, VSOC, VDDP, UCLK, MCLK, Vcore, VDDG and IOD temperature) can be
 displayed with an explicit unverified label when normal values are absent.
 The separate `pm_table_read_unverified()` output is never used for derived
-telemetry or hardware decisions. Legacy Vermeer voltage/temperature blocks
-are shown as raw slots, not Linux core IDs, preserving the original 16/16/6
-lane ranges. Other uncertain fields remain excluded from normal telemetry.
+telemetry or hardware decisions. Legacy Vermeer and dual-CCD Matisse voltage/temperature blocks
+are shown as raw slots, not Linux core IDs, preserving the original lane
+ranges (Vermeer 16/16/6, Matisse 16). Other uncertain fields remain excluded from normal telemetry.
 Unknown PM table versions are identified in the GUI; OS cpufreq remains
 available as a core-clock fallback.
 
@@ -210,6 +210,18 @@ available as a core-clock fallback.
 - For 0x380905, infer active slots from consistent power, voltage and clock
   blocks and require the physical core count to match. The real 5600X fixture
   and synthetic eight-core topology are covered; other SKUs need real dumps.
+
+## Pre-PR compatibility regression matrix
+
+The baseline is upstream `ffd12bf` (`Linux/src/pm_table.c`): all 15
+explicit versions are exercised by fixed synthetic scalar and core-lane
+tests. Corrected indices and display-only fallbacks are tested separately.
+The original unknown-version Granite fallback is intentionally not restored.
+The old Raphael socket-power index 29 and dual-CCD Raphael IOD index 11
+remain unavailable without evidence; on validated versions index 11 is Tctl,
+not IOD. Synthetic tests establish decoder behavior, not sensor identity.
+Unverified lanes cannot influence trusted core topology; zero power or clock
+alone does not imply a fused slot outside the strict 0x380905 layout.
 
 ## Required real-hardware validation (promote documented → confirmed)
 
