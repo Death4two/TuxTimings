@@ -20,7 +20,8 @@ void pm_table_read(uint32_t version, const float *table, int count,
  * Layout selection is EXACT PM-table-version match; there is no fallback
  * layout — unknown versions leave every decoded field unavailable.
  * CANDIDATE and CONFLICTED registry fields are never written into `out`
- * (hence never shown in the GUI); they appear only in the debug emission.
+ * (normal telemetry); selected legacy readings are exposed separately by
+ * pm_table_read_unverified for explicitly marked display only.
  * core_refused (optional): 1 when per-core blocks were refused because the
  * live table disagreed with the layout's published fused-slot mapping.
  * Returns the selected layout, or NULL when the version is unsupported.
