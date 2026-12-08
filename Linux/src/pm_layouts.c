@@ -213,22 +213,32 @@ static const pm_field_t gnr621102_fields[] = {
 
 /* note: F0C with NULL conflict is allowed but pointless — use F0 there */
 
-static const pm_field_t raphael_dual_fields[] = {
-    RAPHAEL_GLOBALS,
-    F0(PM_M_UCLK, 74, PM_U_MHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x128); " SRC_TX),
-    F0(PM_M_MCLK, 78, PM_U_MHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x138); " SRC_TX),
-    F0(PM_M_VDDP, 268, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x430); " SRC_TX),
-    F0(PM_M_VDD_MISC, 56, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX " (56=SVI3 MISC VID)"),
-    F0(PM_M_VCORE, 271, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX),
-    FA(PM_M_CORE_POWER,   293, 16, PM_U_W,   1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x494)"),
-    FA(PM_M_CORE_VOLTAGE, 309, 16, PM_U_V,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x4D4)"),
-    FA(PM_M_CORE_TEMP,    325, 16, PM_U_C,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x514)"),
-    FA(PM_M_CORE_CLK,     341, 16, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x554)"),
-    FA(PM_M_CORE_EFF_CLK, 357, 16, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x594)"),
-    FA(PM_M_CORE_C0,      373, 16, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x5D4)"),
-    FA(PM_M_CORE_CC1,     389, 16, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x614)"),
+#define RAPHAEL_DUAL_FIELDS \
+    RAPHAEL_GLOBALS, \
+    F0(PM_M_UCLK, 74, PM_U_MHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x128); " SRC_TX), \
+    F0(PM_M_MCLK, 78, PM_U_MHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x138); " SRC_TX), \
+    F0(PM_M_VDDP, 268, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZS " (0x430); " SRC_TX), \
+    F0(PM_M_VDD_MISC, 56, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX " (56=SVI3 MISC VID)"), \
+    F0(PM_M_VCORE, 271, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX), \
+    FA(PM_M_CORE_POWER,   293, 16, PM_U_W,   1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x494)"), \
+    FA(PM_M_CORE_VOLTAGE, 309, 16, PM_U_V,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x4D4)"), \
+    FA(PM_M_CORE_TEMP,    325, 16, PM_U_C,   1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x514)"), \
+    FA(PM_M_CORE_CLK,     341, 16, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX "; " SRC_ZM " (0x554)"), \
+    FA(PM_M_CORE_EFF_CLK, 357, 16, PM_U_GHZ, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x594)"), \
+    FA(PM_M_CORE_C0,      373, 16, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x5D4)"), \
+    FA(PM_M_CORE_CC1,     389, 16, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x614)"), \
     FA(PM_M_CORE_CC6,     405, 16, PM_U_PCT, 1.0f, PM_SOURCE_DOCUMENTED, SRC_ZM " (0x654)"),
+
+static const pm_field_t raphael_dual_fields[] = {
+    RAPHAEL_DUAL_FIELDS
 };
+
+static const pm_field_t raphael_540004_fields[] = {
+    RAPHAEL_DUAL_FIELDS
+    F0C(PM_M_IOD_HOTSPOT, 11, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
+        "index 11 is Tctl on 0x540104; sensor identity unresolved on 0x540004"),
+};
+#undef RAPHAEL_DUAL_FIELDS
 
 static const pm_field_t raphael_single_fields[] = {
     RAPHAEL_GLOBALS,
@@ -774,7 +784,7 @@ static const pm_layout_t g_layouts[] = {
            8, 8, gnr621102_fields,
            "clocks/rails from ZS only"),
     LAYOUT(0x540004, 0x8BC, "Raphael Dual-CCD", "Raphael",
-           16, 16, raphael_dual_fields,
+           16, 16, raphael_540004_fields,
            "ZS + ZM + author agree on per-core; vsoc conflicted"),
     LAYOUT(0x540104, 0x6A8, "Raphael Single-CCD / Dragon Range", "Raphael",
            8, 8, raphael_540104_fields,

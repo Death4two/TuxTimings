@@ -217,9 +217,10 @@ The baseline is upstream `ffd12bf` (`Linux/src/pm_table.c`): all 15
 explicit versions are exercised by fixed synthetic scalar and core-lane
 tests. Corrected indices and display-only fallbacks are tested separately.
 The original unknown-version Granite fallback is intentionally not restored.
-The old Raphael socket-power index 29 and dual-CCD Raphael IOD index 11
-remain unavailable without evidence; on validated versions index 11 is Tctl,
-not IOD. Synthetic tests establish decoder behavior, not sensor identity.
+The old Raphael socket-power index 29 remains unavailable without evidence.
+The original IOD mapping at index 11 on 0x540004 is retained for display only
+as CONFLICTED; on validated versions index 11 is Tctl, not IOD.
+Synthetic tests establish decoder behavior, not sensor identity.
 Unverified lanes cannot influence trusted core topology; zero power or clock
 alone does not imply a fused slot outside the strict 0x380905 layout.
 
@@ -1131,6 +1132,7 @@ The 6900HS dump (SMU 4.69.53.0, 684 float32 entries) contradicts the previous ge
 | C0 Residency | 373 | 0x5D4 | 16 | documented |  |
 | CC1 Residency | 389 | 0x614 | 16 | documented |  |
 | CC6 Residency | 405 | 0x654 | 16 | documented |  |
+| IOD Hotspot? | 11 | 0x02C | 1 | CONFLICTED | index 11 is Tctl on 0x540104; sensor identity unresolved on 0x540004 |
 
 ### `0x00540005` — Raphael Dual-CCD
 > ZS: same offsets as 540004

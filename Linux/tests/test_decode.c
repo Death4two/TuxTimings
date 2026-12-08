@@ -636,6 +636,16 @@ static void test_pm_unverified_legacy(void)
     t[11]=40.0f; t[44]=1.05f; t[125]=0.95f;
     pm_table_read_unverified(0x240903, t, 426, &uv);
     EXPECT(uv.has_iod_hotspot && uv.iod_hotspot_c==40.0f && fabsf(uv.vsoc-1.05f)<0.001f && fabsf(uv.vddp-0.95f)<0.001f, "Matisse legacy scalars");
+    memset(t, 0, sizeof(t));
+    t[11] = 45.0f;
+    pm_table_read(0x540004, t, 426, 16, &normal);
+    pm_table_read_unverified(0x540004, t, 426, &uv);
+    EXPECT(!normal.has_iod_hotspot && uv.has_iod_hotspot &&
+           uv.iod_hotspot_c == 45.0f, "Raphael dual-CCD IOD display-only");
+    pm_table_read_unverified(0x540005, t, 426, &uv);
+    EXPECT(!uv.has_iod_hotspot, "Raphael IOD fallback is exact-version only");
+    pm_table_read_unverified(0x540104, t, 426, &uv);
+    EXPECT(!uv.has_iod_hotspot, "Raphael single-CCD Tctl is not IOD");
     pm_table_read_unverified(0x123456, t, 426, &uv);
     EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified unknown table");
 }
@@ -643,7 +653,7 @@ static void test_pm_unverified_legacy(void)
 /* Baseline: upstream ffd12bf Linux/src/pm_table.c, all 15 explicit versions.
  * Corrected indices and confidence paths are pinned here, independently of
  * runtime registry traversal. Synthetic inputs do not validate sensor identity.
- * Intentionally excluded: RAPHAEL_540104:SOCKET_POWER, RAPHAEL_540004:IOD_HOTSPOT, RAPHAEL_540004:SOCKET_POWER (no defensible replacement). */
+ * Intentionally excluded: RAPHAEL_540104:SOCKET_POWER, RAPHAEL_540004:SOCKET_POWER (no defensible replacement). */
 static void test_all_legacy_scalar_maps(void)
 {
 #define LEGACY_SCALAR(ver, idx, field, value, uv) \
@@ -728,6 +738,7 @@ static void test_all_legacy_scalar_maps(void)
         LEGACY_SCALAR(0x540104, 275, vid, 1.1f, true),
         LEGACY_SCALAR(0x540104, 3, ppt_w, 45.0f, false),
         /* RAPHAEL_540004 */
+        LEGACY_SCALAR(0x540004, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x540004, 56, vdd_misc, 1.1f, false),
         LEGACY_SCALAR(0x540004, 70, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x540004, 74, uclk_mhz, 1600.0f, false),
