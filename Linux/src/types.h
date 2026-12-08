@@ -120,6 +120,7 @@ typedef struct {
     memory_module_t modules[MAX_MODULES];
     int module_count;
     smu_metrics_t metrics;
+    smu_metrics_t unverified; /* display-only legacy readings */
     /* Per-UMC-instance memory channels (decoded in dram_decode.c) */
     dram_channel_t channels[MAX_UMC_CHANNELS];
     int channel_count;      /* probed instances (present flag per entry) */

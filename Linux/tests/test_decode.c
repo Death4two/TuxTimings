@@ -580,8 +580,32 @@ static void test_pm_raphael_7700(void)
     }
 }
 
+static void test_pm_unverified_legacy(void)
+{
+    float t[426] = {0};
+    smu_metrics_t normal, uv;
+    t[3] = 50.0f;
+    t[268] = 0.95f;
+    t[269] = 1.05f;
+    t[275] = 1.2f;
+    pm_table_read(0x540104, t, 426, 8, &normal);
+    pm_table_read_unverified(0x540104, t, 426, &uv);
+    EXPECT(normal.ppt_w == 50.0f && uv.ppt_w == 0.0f, "confirmed PPT stays separate");
+    EXPECT(normal.vddp == 0.0f && fabsf(uv.vddp - 1.05f) < 0.001f, "legacy VDDP explicitly unverified");
+    EXPECT(normal.vid == 0.0f && fabsf(uv.vid - 1.2f) < 0.001f, "legacy VID explicitly unverified");
+    pm_table_read_unverified(0x540104, t, 100, &uv);
+    EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified bounds");
+    t[177] = 1.1f; t[183] = 45.0f;
+    pm_table_read_unverified(0x380904, t, 426, &uv);
+    EXPECT(uv.core_voltages_count > 0 && fabsf(uv.core_voltages[0]-1.1f)<0.001f, "legacy raw voltage lane");
+    EXPECT(uv.core_temps_count > 0 && fabsf(uv.core_temps_c[0]-45.0f)<0.001f, "legacy raw temperature lane");
+    pm_table_read_unverified(0x123456, t, 426, &uv);
+    EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified unknown table");
+}
+
 int main(void)
 {
+    test_pm_unverified_legacy();
     test_ddr5_primary();
     test_absent_channel();
     test_bgs_sentinel();

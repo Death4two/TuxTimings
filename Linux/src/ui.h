@@ -74,6 +74,7 @@ typedef struct {
 
     /* CPU tab — VID & per-core voltages */
     GtkWidget *lbl_vid;
+    GtkWidget *lbl_unverified_slots;
     GtkWidget *lbl_core_volt[MAX_CORES];
     GtkWidget *lbl_core_volt_lbl[MAX_CORES]; /* row label widgets for show/hide */
     /* merged core table extra columns: °C | OS load | MHz | W | C0% | CC6% */

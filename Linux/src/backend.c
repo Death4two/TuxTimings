@@ -1517,6 +1517,7 @@ void backend_read_summary(system_summary_t *out)
     int pm_count = 0;
     if (read_pm_table_raw(&pm_floats, &pm_count)) {
         pm_table_read(pm_ver, pm_floats, pm_count, s_physical_cores, &out->metrics);
+        pm_table_read_unverified(pm_ver, pm_floats, pm_count, &out->unverified);
         free(pm_floats);
     }
 

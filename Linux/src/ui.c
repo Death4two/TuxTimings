@@ -522,9 +522,13 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
         }
         w->cpu_core_volt_rows = 0;
         gtk_box_append(GTK_BOX(core_box), g);
+        w->lbl_unverified_slots = make_label("", "label");
+        gtk_label_set_wrap(GTK_LABEL(w->lbl_unverified_slots), TRUE);
+        gtk_widget_set_visible(w->lbl_unverified_slots, FALSE);
+        gtk_box_append(GTK_BOX(core_box), w->lbl_unverified_slots);
         /* per-column legend, one bullet per row (not one text block) */
         static const char *bullets[] = {
-            "• OS T0/T1 — Linux logical CPU load; MHz — SMU clock",
+            "• OS T0/T1 — Linux logical CPU load; MHz — SMU or cpufreq",
             "• V, W — per-core voltage and power from the SMU PM table",
             "• C0% — silicon-measured core-awake share (not OS load)",
             "• CC6% — core deep-sleep share; C0+CC1+CC6 ~= 100%",
@@ -1133,6 +1137,7 @@ static void refresh_ui(app_widgets_t *w)
     backend_read_summary(&w->summary);
     const system_summary_t *s = &w->summary;
     const smu_metrics_t *m = &s->metrics;
+    const smu_metrics_t *uv = &s->unverified;
 
     const dram_channel_t *d = cur_channel(w);
     if (d) {
@@ -1178,9 +1183,13 @@ static void refresh_ui(app_widgets_t *w)
         set_label_fmt(w->lbl_speed, "%.0f MT/s", s->memory.frequency);
     else
         set_label_text(w->lbl_speed, "—");
-    set_label_fmt(w->lbl_mclk, "%.0f MHz", m->mclk_mhz);
+    if (m->mclk_mhz > 0) set_label_fmt(w->lbl_mclk, "%.0f MHz", m->mclk_mhz);
+    else if (uv->mclk_mhz > 0) set_label_fmt(w->lbl_mclk, "%.0f MHz (unverified)", uv->mclk_mhz);
+    else set_label_text(w->lbl_mclk, "N/A");
     set_label_fmt(w->lbl_fclk, "%.0f MHz", m->fclk_mhz);
-    set_label_fmt(w->lbl_uclk, "%.0f MHz", m->uclk_mhz);
+    if (m->uclk_mhz > 0) set_label_fmt(w->lbl_uclk, "%.0f MHz", m->uclk_mhz);
+    else if (uv->uclk_mhz > 0) set_label_fmt(w->lbl_uclk, "%.0f MHz (unverified)", uv->uclk_mhz);
+    else set_label_text(w->lbl_uclk, "N/A");
     set_label_fmt(w->lbl_bclk, "%.1f MHz", m->bclk_mhz);
     set_label_text(w->lbl_gdm, d ? (d->t.gdm_enabled ? "True" : "False") : "N/A");
     set_label_text(w->lbl_powerdown, d ? (d->t.power_down_enabled ? "True" : "False") : "N/A");
@@ -1213,8 +1222,12 @@ static void refresh_ui(app_widgets_t *w)
     ((val) > 0 ? set_label_fmt((lbl), "%.4fV", (val)) : set_label_text((lbl), "—"))
 
     /* Voltages */
-    SET_VOLT(w->lbl_vsoc,     m->vsoc);
-    SET_VOLT(w->lbl_vddp,     m->vddp);
+    if (m->vsoc <= 0 && uv->vsoc > 0)
+        set_label_fmt(w->lbl_vsoc, "%.4fV (unverified)", uv->vsoc);
+    else SET_VOLT(w->lbl_vsoc, m->vsoc);
+    if (m->vddp <= 0 && uv->vddp > 0)
+        set_label_fmt(w->lbl_vddp, "%.4fV (unverified)", uv->vddp);
+    else SET_VOLT(w->lbl_vddp, m->vddp);
     SET_VOLT(w->lbl_vddg_ccd, m->vddg_ccd);
     SET_VOLT(w->lbl_vddg_iod, m->vddg_iod);
     SET_VOLT(w->lbl_vdd_misc, m->vdd_misc);
@@ -1223,7 +1236,9 @@ static void refresh_ui(app_widgets_t *w)
     SET_VOLT(w->lbl_cpu_vddio, m->cpu_vddio);
     SET_VOLT(w->lbl_mem_vpp,  m->mem_vpp);
     SET_VOLT(w->lbl_vcore,    m->vcore);
-    set_label_fmt(w->lbl_ppt, "%.1fW", m->ppt_w);
+    if (m->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW", m->ppt_w);
+    else if (uv->ppt_w > 0) set_label_fmt(w->lbl_ppt, "%.1fW (unverified)", uv->ppt_w);
+    else set_label_text(w->lbl_ppt, "N/A");
 
     /* Primary timings (selected UMC channel) */
     set_u(w->lbl_tcl, d, d ? d->t.tcl : 0);
@@ -1455,7 +1470,9 @@ static void refresh_ui(app_widgets_t *w)
     set_label_text(w->lbl_footer_type, mem_str);
 
     /* CPU tab — VID + ONE merged per-core table (all cells N/A-safe) */
-    SET_VOLT(w->lbl_vid, m->vid);
+    if (m->vid <= 0 && uv->vid > 0)
+        set_label_fmt(w->lbl_vid, "%.4fV (unverified)", uv->vid);
+    else SET_VOLT(w->lbl_vid, m->vid);
     {
         int cnt = m->core_temps_count;
         if (m->core_usage_count    > cnt) cnt = m->core_usage_count;
@@ -1528,6 +1545,7 @@ static void refresh_ui(app_widgets_t *w)
         if (m->has_tccd1)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd1: %.1f\xC2\xB0""C  ", m->tccd1_c);
         if (m->has_tccd2)       toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "Tccd2: %.1f\xC2\xB0""C  ", m->tccd2_c);
         if (m->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f\xC2\xB0""C  ", m->iod_hotspot_c);
+        else if (uv->has_iod_hotspot) toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "IOD: %.1f C (unverified)  ", uv->iod_hotspot_c);
         for (int c = 0; c < 2; c++)
             if (m->has_ccd_local[c])
                 toff += snprintf(tbuf+toff, sizeof(tbuf)-toff, "CCD%d Local: %.1f\xC2\xB0""C  ", c+1, m->ccd_local_c[c]);
@@ -1544,6 +1562,7 @@ static void refresh_ui(app_widgets_t *w)
         util[0] = '\0';
 
         if (m->ppt_w > 0.0f)    snprintf(cur, sizeof(cur), "%.1fW", (double)m->ppt_w);
+        else if (uv->ppt_w > 0.0f) snprintf(cur, sizeof(cur), "%.1fW (unverified)", (double)uv->ppt_w);
         else                    snprintf(cur, sizeof(cur), "N/A");
         if (m->has_ppt_limit) {
             snprintf(lim, sizeof(lim), "%.0fW", (double)m->ppt_limit_w);
@@ -1600,6 +1619,23 @@ static void refresh_ui(app_widgets_t *w)
             snprintf(buf, sizeof(buf),
                      "N/A — no kernel interface for this board's fan controller (EC-only)");
         set_label_text(w->lbl_fans, buf);
+    }
+
+    /* Show legacy arrays separately: slot order is not physical core order. */
+    {
+        GString *slots = g_string_new("Unverified PM slots (not Linux core IDs):");
+        int n = MAX(uv->core_voltages_count, uv->core_temps_count);
+        for (int i = 0; i < n; i++) {
+            if (uv->core_voltages[i] <= 0 && uv->core_temps_c[i] <= 0) continue;
+            g_string_append_printf(slots, "\nSlot %d:", i);
+            if (uv->core_voltages[i] > 0)
+                g_string_append_printf(slots, " %.4f V", uv->core_voltages[i]);
+            if (uv->core_temps_c[i] > 0)
+                g_string_append_printf(slots, " %.1f C", uv->core_temps_c[i]);
+        }
+        set_label_text(w->lbl_unverified_slots, slots->str);
+        gtk_widget_set_visible(w->lbl_unverified_slots, n > 0);
+        g_string_free(slots, TRUE);
     }
 
     /* SPD page (static data — updates only when pairing changes) */
