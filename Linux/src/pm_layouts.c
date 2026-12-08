@@ -366,7 +366,6 @@ static const pm_field_t vermeer_904_fields[] = {
 /* 0x380905 — the only pre-Zen5 layout with a live-validated (load-pinned,
  * 15-snapshot) mapping in the wild: gnr-smu's 5600X profile. Fused-slot
  * detection is enforced by the decoder (fail closed). */
-static const uint8_t vermeer_5600x_slots[] = { 0, 1, 4, 5, 6, 7 };
 static const pm_field_t vermeer_905_fields[] = {
     VERMEER_GLOBALS,
     F0C(PM_M_SOCKET_POWER, 1, PM_U_W, 1.0f, PM_CONFIRMED, SRC_GN,
@@ -783,9 +782,9 @@ static const pm_layout_t g_layouts[] = {
     LAYOUT(0x380904, 0x5A4, "Vermeer Single-CCD (older BIOS)", "Vermeer",
            8, 8, NULL, vermeer_904_fields, "per-core voltage/temp conflicted"),
     LAYOUT(0x380905, 0x5D0, "Vermeer Single-CCD (newer BIOS)", "Vermeer",
-           8, 6, vermeer_5600x_slots, vermeer_905_fields,
-           "gnr-smu 5600X live-validated; decoder must re-check the fused "
-           "slot map against the live table and refuse per-core on mismatch"),
+           8, 8, NULL, vermeer_905_fields,
+           "gnr-smu 5600X live-validated; infer slots from consistent live "
+           "power/voltage/clock blocks and physical core count"),
     LAYOUT(0x400005, 0x944, "Cezanne / Barcelo", "Cezanne",
            8, 8, NULL, cezanne_fields, "ZS + ZM + author agree"),
     LAYOUT(0x370003, 0x8C8, "Renoir / Lucienne", "Renoir",

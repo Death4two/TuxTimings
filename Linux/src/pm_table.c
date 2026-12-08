@@ -136,7 +136,7 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
         int in_map = 1;
         if (L->core_slot_map) {
             in_map = 0;
-            for (int i = 0; i < slots; i++)
+            for (int i = 0; i < L->max_cores; i++)
                 if (L->core_slot_map[i] == (uint8_t)s) { in_map = 1; break; }
         }
         float p = f_p ? slot_lane(t, count, f_p->index + s * f_p->stride) : NANV;
@@ -155,7 +155,15 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
             }
         }
         int present = in_map;
-        if (present && !L->core_slot_map) {
+        if (L->version == 0x380905) {
+            /* The 5600X fixture establishes the lane layout, not a universal
+             * fuse pattern. Require agreement across all three blocks. */
+            if (!isfinite(p) || !isfinite(v) || !isfinite(c)) return false;
+            bool absent = p == 0.0f && v == 0.0f && c == 0.0f;
+            bool active = p > 0.0f && v > 0.0f && c > 0.0f;
+            if (!absent && !active) return false;
+            present = active;
+        } else if (present && !L->core_slot_map) {
             if (f_p && isfinite(p) && p == 0.0f) present = 0;
             if (f_v && isfinite(v) && v == 0.0f) present = 0;
             if (f_c && isfinite(c) && c == 0.0f) present = 0;
@@ -171,6 +179,8 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
             cm->linux_core[s] = -1;
         }
     }
+    if (L->version == 0x380905 && (physical_cores <= 0 || cm->cores != physical_cores))
+        return false;
     if (physical_cores > 0 && cm->cores > physical_cores)
         cm->cores = physical_cores;
     /* No liveness signal at all (e.g. truncated table → all-NaN lanes):

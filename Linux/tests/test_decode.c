@@ -468,7 +468,19 @@ static void test_pm_vermeer_fixture(void)
     bad[172 + 2] = 5.0f;                 /* fused slot non-zero */
     refused = -1;
     pm_table_decode(0x380905, bad, 372, 6, &m, &refused);
-    EXPECT(refused == 1, "must refuse per-core when fused slots are alive");
+    EXPECT(refused == 1, "must refuse inconsistent liveness blocks");
+    /* Synthetic eight-core topology: all eight slots consistently live. */
+    memcpy(bad, t, sizeof(bad));
+    for (int s = 2; s <= 3; s++) {
+        bad[172+s] = t[172];
+        bad[180+s] = t[180];
+        bad[188+s] = t[188];
+        bad[212+s] = t[212];
+    }
+    pm_table_decode(0x380905, bad, 372, 8, &m, &refused);
+    EXPECT(refused == 0 && m.core_voltages_count == 8, "eight-core Vermeer topology");
+    pm_table_decode(0x380905, bad, 372, 6, &m, &refused);
+    EXPECT(refused == 1, "reject physical core count mismatch");
 }
 
 static void dbg_cb(void *ctx, const char *fmt, ...)
