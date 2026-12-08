@@ -102,7 +102,9 @@ typedef struct {
 static const pm_field_t *find_field(const pm_layout_t *L, uint16_t m)
 {
     for (size_t i = 0; i < L->field_count; i++)
-        if (L->fields[i].metric == m)
+        if (L->fields[i].metric == m &&
+            L->fields[i].confidence != PM_CANDIDATE &&
+            L->fields[i].confidence != PM_CONFLICTED)
             return &L->fields[i];
     return NULL;
 }
@@ -164,9 +166,11 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
             if (!absent && !active) return false;
             present = active;
         } else if (present && !L->core_slot_map) {
-            if (f_p && isfinite(p) && p == 0.0f) present = 0;
-            if (f_v && isfinite(v) && v == 0.0f) present = 0;
-            if (f_c && isfinite(c) && c == 0.0f) present = 0;
+            /* A sleeping core may have zero power or clock. Only treat a
+             * slot as absent when no trusted liveness lane is positive. */
+            present = (f_p && lane_ok(PM_M_CORE_POWER, p) && p > 0) ||
+                      (f_v && lane_ok(PM_M_CORE_VOLTAGE, v) && v > 0) ||
+                      (f_c && lane_ok(PM_M_CORE_CLK, c) && c > 0);
         }
         cm->present[s] = present;
         if (present) {

@@ -859,8 +859,55 @@ static void test_all_legacy_scalar_maps(void)
     }
 }
 
+/* Pin the trusted core geometry for every legacy version with validated
+ * or documented voltage/temperature arrays. Other four versions are
+ * covered by raw-slot tests. Hawk Point adds documented arrays. */
+static void test_all_legacy_core_maps(void)
+{
+    static const struct { uint32_t version; int n, p, v, t, c; } cases[] = {
+        {0x620205,16,301,317,333,349},
+        {0x620105,8,333,309,317,325},
+        {0x540004,16,293,309,325,341},
+        {0x540104,8,293,301,309,317},
+        {0x380905,8,172,180,188,212},
+        {0x400005,8,200,208,216,240},
+        {0x240903,8,147,155,163,-1},
+        {0x370003,8,192,200,208,232},
+        {0x370005,8,199,207,215,239},
+        {0x1E0004,4,96,104,108,-1},
+        {0x4C0009,8,200,208,216,240}
+    };
+    float table[1024];
+    smu_metrics_t m;
+    for (size_t i=0; i<sizeof(cases)/sizeof(cases[0]); i++) {
+        memset(table,0,sizeof(table));
+        int n=cases[i].n, p=cases[i].p, v=cases[i].v, t=cases[i].t, c=cases[i].c;
+        for (int j=0;j<n;j++) {
+            table[p+j]=5.0f+j;
+            table[v+j]=0.9f+j*0.01f;
+            table[t+j]=40.0f+j;
+            if(c>=0) table[c+j]=3.0f+j*0.05f;
+        }
+        int refused=-1;
+        pm_table_decode(cases[i].version,table,1024,n,&m,&refused);
+        EXPECT(refused==0 && m.core_voltages_count==n && m.core_temps_count==n, "legacy core counts %x",cases[i].version);
+        for(int j=0;j<n;j++) {
+            EXPECT(fabsf(m.core_voltages[j]-table[v+j])<0.001f, "legacy core voltage %x/%d",cases[i].version,j);
+            EXPECT(fabsf(m.core_temps_c[j]-table[t+j])<0.001f, "legacy core temp %x/%d",cases[i].version,j);
+            if(c>=0) EXPECT(fabsf(m.core_clocks_ghz[j]-table[c+j])<0.001f, "legacy core clock %x/%d",cases[i].version,j);
+        }
+        if(cases[i].version!=0x380905) {
+            table[p]=0.0f;
+            if(c>=0) table[c]=0.0f;
+            pm_table_decode(cases[i].version,table,1024,n,&m,&refused);
+            EXPECT(refused==0 && m.core_voltages_count==n && fabsf(m.core_voltages[0]-table[v])<0.001f, "idle core not fused %x",cases[i].version);
+        }
+    }
+}
+
 int main(void)
 {
+    test_all_legacy_core_maps();
     test_all_legacy_scalar_maps();
     test_pm_unverified_legacy();
     test_ddr5_primary();
