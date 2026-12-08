@@ -931,6 +931,19 @@ static void read_core_usage(smu_metrics_t *m)
 
 /* ── Per-core frequency from cpufreq ────────────────────────────────── */
 
+static void read_core_freq(smu_metrics_t *m)
+{
+    float freq[MAX_LOGICAL_CPUS] = {0};
+    bool valid[MAX_LOGICAL_CPUS] = {0};
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        char path[256];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+        int khz = read_int_file(path);
+        if (khz > 0) { freq[cpu] = khz / 1000.0f; valid[cpu] = true; }
+    }
+    m->core_freq_count = aggregate_core_values(freq, valid, m->core_freq_mhz);
+}
+
 /* ── BCLK from DMI Type 4 (External Clock field) ───────────────────── */
 
 static float try_read_bclk_dmi(void)
@@ -1530,6 +1543,7 @@ void backend_read_summary(system_summary_t *out)
 
     /* Per-core usage and frequency */
     read_core_usage(&out->metrics);
+    read_core_freq(&out->metrics);
 
     /* DRAM timings — one entry per probed UMC instance (Zen 5: UMC0/UMC1) */
     {

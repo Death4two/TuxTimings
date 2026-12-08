@@ -1484,6 +1484,8 @@ static void refresh_ui(app_widgets_t *w)
             if (i < m->core_clocks_count && m->core_clocks_ghz[i] > 0.0f)
                 set_label_fmt(w->lbl_core_freq[i], "%.0f",
                               1000.0 * m->core_clocks_ghz[i]);
+            else if (i < m->core_freq_count && m->core_freq_mhz[i] > 0.0f)
+                set_label_fmt(w->lbl_core_freq[i], "%.0f", (double)m->core_freq_mhz[i]);
             else
                 set_label_text(w->lbl_core_freq[i], "N/A");
             if (i < m->core_voltages_count && m->core_voltages[i] > 0.0f)
