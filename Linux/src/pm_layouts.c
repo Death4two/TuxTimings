@@ -344,30 +344,30 @@ static const pm_field_t vermeer_804_fields[] = {
     VERMEER_GLOBALS,
     F0C(PM_M_VCORE, 40, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX,
         "805 revision uses 39"),
-    FAC(PM_M_CORE_VOLTAGE, 185, 8, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_VOLTAGE, 185, 16, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
         "ZS power base 0x24C/147 + ZM block order predict volt=155/temp=163; "
         "author used 185/201 — unresolved for dual-CCD parts"),
-    FAC(PM_M_CORE_TEMP, 201, 8, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_TEMP, 201, 16, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
         "see CORE_VOLTAGE conflict"),
 };
 
 static const pm_field_t vermeer_805_fields[] = {
     VERMEER_GLOBALS,
     F0C(PM_M_VCORE, 39, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX, NULL),
-    FAC(PM_M_CORE_VOLTAGE, 188, 8, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_VOLTAGE, 188, 16, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
         "ZS 0x2B0/172 power + ZM pattern predict volt=180/temp=188; author "
         "188/204 — unresolved for dual-CCD parts"),
-    FAC(PM_M_CORE_TEMP, 204, 8, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_TEMP, 204, 16, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
         "see CORE_VOLTAGE conflict"),
 };
 
 static const pm_field_t vermeer_904_fields[] = {
     VERMEER_GLOBALS,
     F0C(PM_M_VCORE, 40, PM_U_V, 1.0f, PM_SOURCE_DOCUMENTED, SRC_TX, NULL),
-    FAC(PM_M_CORE_VOLTAGE, 177, 8, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_VOLTAGE, 177, 6, PM_U_V, 1.0f, PM_CONFLICTED, SRC_TX,
         "ZS power 0x2A4/169 + pattern predict volt=177/temp=185; author "
         "177/183 — temp disagrees"),
-    FAC(PM_M_CORE_TEMP, 183, 8, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
+    FAC(PM_M_CORE_TEMP, 183, 6, PM_U_C, 1.0f, PM_CONFLICTED, SRC_TX,
         "see CORE_VOLTAGE conflict"),
 };
 

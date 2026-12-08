@@ -603,6 +603,38 @@ static void test_pm_unverified_legacy(void)
     pm_table_read_unverified(0x380904, t, 426, &uv);
     EXPECT(uv.core_voltages_count > 0 && fabsf(uv.core_voltages[0]-1.1f)<0.001f, "legacy raw voltage lane");
     EXPECT(uv.core_temps_count > 0 && fabsf(uv.core_temps_c[0]-45.0f)<0.001f, "legacy raw temperature lane");
+    /* Preserve exactly the upstream lane ranges, including the second CCD.
+     * Synthetic data checks indexing, not physical sensor identity. */
+    const struct { uint32_t version; int volt, temp, lanes; } legacy[] = {
+        {0x380804, 185, 201, 16}, {0x380805, 188, 204, 16},
+        {0x380904, 177, 183, 6}
+    };
+    for (unsigned k = 0; k < sizeof(legacy)/sizeof(legacy[0]); k++) {
+        memset(t, 0, sizeof(t));
+        int v = legacy[k].volt, c = legacy[k].temp, n = legacy[k].lanes;
+        t[1] = 45.0f; t[44] = 1.05f; t[11] = 40.0f;
+        for (int j = 0; j < n; j++) {
+            t[v+j] = 0.9f + j*0.01f;
+            t[c+j] = 40.0f + j;
+        }
+        t[c+n] = 70.0f; /* plausible but outside the original block */
+        pm_table_read_unverified(legacy[k].version, t, 426, &uv);
+        EXPECT(uv.core_voltages_count == n, "legacy voltage count %x", legacy[k].version);
+        EXPECT(uv.core_temps_count == n, "legacy temperature count %x", legacy[k].version);
+        for (int j = 0; j < n; j++) {
+            EXPECT(fabsf(uv.core_voltages[j]-t[v+j]) < 0.001f, "legacy voltage %x lane %d", legacy[k].version,j);
+            EXPECT(fabsf(uv.core_temps_c[j]-t[c+j]) < 0.001f, "legacy temperature %x lane %d", legacy[k].version,j);
+        }
+        EXPECT(uv.ppt_w == 45.0f && fabsf(uv.vsoc-1.05f)<0.001f && uv.has_iod_hotspot && uv.iod_hotspot_c==40.0f, "legacy scalar %x", legacy[k].version);
+        pm_table_read(legacy[k].version, t, 426, n, &normal);
+        EXPECT(normal.core_voltages_count == 0 && normal.core_temps_count == 0, "legacy arrays isolated %x", legacy[k].version);
+        pm_table_read_unverified(legacy[k].version, t, c+1, &uv);
+        EXPECT(uv.core_temps_count == 1, "truncated legacy array %x", legacy[k].version);
+    }
+    memset(t, 0, sizeof(t));
+    t[11]=40.0f; t[44]=1.05f; t[125]=0.95f;
+    pm_table_read_unverified(0x240903, t, 426, &uv);
+    EXPECT(uv.has_iod_hotspot && uv.iod_hotspot_c==40.0f && fabsf(uv.vsoc-1.05f)<0.001f && fabsf(uv.vddp-0.95f)<0.001f, "Matisse legacy scalars");
     pm_table_read_unverified(0x123456, t, 426, &uv);
     EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified unknown table");
 }
