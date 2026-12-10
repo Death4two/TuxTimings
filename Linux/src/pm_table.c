@@ -408,7 +408,12 @@ void pm_table_read(uint32_t version, const float *table, int count,
     {
         static uint32_t seen_mask = 0;
         static uint32_t seen_version = 0;
-        if (version != seen_version) { seen_mask = 0; seen_version = version; }
+        static int warmup_ticks = 0;
+        if (version != seen_version) {
+            seen_mask = 0; seen_version = version; warmup_ticks = 0;
+        }
+        if (warmup_ticks < 5)
+            warmup_ticks++;
 
         int slots = map->max_cores;
         if (slots > 32) slots = 32;
@@ -417,7 +422,14 @@ void pm_table_read(uint32_t version, const float *table, int count,
                 if (table[map->core_voltage_start + i] != 0.0f)
                     seen_mask |= 1u << i;
         }
-        if (seen_mask) {
+        /* Until every core has reported a voltage once, a core that read
+         * 0 V on the first samples would be missing and shift later cores
+         * onto wrong labels. Show no per-core rows for a few ticks while the
+         * mask fills; after that, use what has been seen (fused-off slots
+         * never report, so the mask may legitimately stay below nc). */
+        if (seen_mask && __builtin_popcount(seen_mask) < nc && warmup_ticks < 5) {
+            nslots = 0;
+        } else if (seen_mask) {
             for (int i = 0; i < slots && nslots < nc; i++)
                 if (seen_mask & (1u << i))
                     slot_of[nslots++] = i;

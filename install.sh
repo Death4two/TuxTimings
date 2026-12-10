@@ -203,6 +203,7 @@ Icon=tuxtimings
 Terminal=false
 Type=Application
 Categories=Utility;
+StartupWMClass=com.tuxtimings.app
 DESKTOP
 
     # Icon
@@ -305,6 +306,7 @@ Icon=tuxtimings
 Terminal=false
 Type=Application
 Categories=Utility;
+StartupWMClass=com.tuxtimings.app
 DESKTOP
 
 # Desktop shortcut

@@ -94,6 +94,7 @@ Icon=tuxtimings
 Terminal=false
 Type=Application
 Categories=Utility;
+StartupWMClass=com.tuxtimings.app
 DESKTOP
 
     # Launcher script (handles env forwarding through pkexec)

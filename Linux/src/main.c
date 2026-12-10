@@ -102,12 +102,12 @@ static void elevate_if_necessary(int argc, char **argv)
     if (len <= 0) { free(new_argv); return; }
     self[len] = '\0';
 
-    /* Prefer installed path for polkit policy match */
-    const char *installed = "/opt/TuxTimings/bin/tuxtimings";
-    if (access(installed, X_OK) == 0)
-        new_argv[n++] = (char *)installed;
-    else
-        new_argv[n++] = self;
+    /* Elevate this very binary. (Previously the installed
+     * /opt/TuxTimings/bin/tuxtimings was preferred whenever present, so
+     * running a development build silently ran the installed version. The
+     * installed launcher calls pkexec on the /opt path itself, which is what
+     * the polkit policy matches.) */
+    new_argv[n++] = self;
 
     /* Add env forwarding args */
     char env_bufs[16][512];
