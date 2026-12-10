@@ -313,26 +313,36 @@ void pm_table_read(uint32_t version, const float *table, int count,
         nc = physical_cores;
     if (nc > MAX_CORES) nc = MAX_CORES;
 
-    if (map->core_temp_start + nc <= count) {
+    if (map->core_temp_start >= 0 && map->core_temp_start + nc <= count) {
         out->core_temps_count = nc;
         for (int i = 0; i < nc; i++)
             out->core_temps_c[i] = table[map->core_temp_start + i];
     }
-    if (map->core_voltage_start + nc <= count) {
+    if (map->core_voltage_start >= 0 && map->core_voltage_start + nc <= count) {
+        /* Some SKUs (e.g. 7900X, 6-of-8 cores per CCD) leave fused-off core
+         * slots permanently at 0 V, so slots must be compacted. But a core in
+         * a deep C-state can also momentarily read 0 V; dropping it would
+         * shift every later core onto the wrong label. Remember which slots
+         * have ever reported a voltage and keep those positions stable,
+         * showing 0 for a currently-idle core. */
+        static uint32_t seen_mask = 0;
+        static uint32_t seen_version = 0;
+        if (version != seen_version) { seen_mask = 0; seen_version = version; }
+
+        int slots = map->max_cores;
+        if (slots > 32) slots = 32;
+        for (int i = 0; i < slots && map->core_voltage_start + i < count; i++)
+            if (table[map->core_voltage_start + i] != 0.0f)
+                seen_mask |= 1u << i;
+
         int out_idx = 0;
-        // Scan all possible slots, collect up to 'nc' non-zero voltages
-        for (int i = 0; i < map->max_cores; i++) {
+        for (int i = 0; i < slots && out_idx < nc; i++) {
             if (map->core_voltage_start + i >= count) break;
-            float v = table[map->core_voltage_start + i];
-            if (v != 0.0f && out_idx < nc) {
-                out->core_voltages[out_idx++] = v;
-                if (out_idx >= nc) break;
-            }
+            if (!(seen_mask & (1u << i))) continue;
+            out->core_voltages[out_idx++] = table[map->core_voltage_start + i];
         }
-        // Fill the rest with zeroes
-        for (int i = out_idx; i < nc; i++) {
+        for (int i = out_idx; i < nc; i++)
             out->core_voltages[i] = 0.0f;
-        }
         out->core_voltages_count = out_idx;
     }
 

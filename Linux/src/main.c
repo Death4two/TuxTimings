@@ -16,28 +16,51 @@ static void on_signal(int sig)
 
 /* ── Restore environment variables from --env-VAR=VALUE args ────────── */
 
+/* Only these variables may be forwarded through pkexec. Anything else
+ * (LD_PRELOAD, PATH, GTK_MODULES, GIO_EXTRA_MODULES, ...) would let an
+ * unprivileged caller inject code into the root process. */
+static const char *const ENV_ALLOWLIST[] = {
+    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "HOME", "GDK_BACKEND",
+    NULL
+};
+
+static int env_name_allowed(const char *name)
+{
+    for (int i = 0; ENV_ALLOWLIST[i]; i++)
+        if (strcmp(name, ENV_ALLOWLIST[i]) == 0) return 1;
+    return 0;
+}
+
 static int restore_env(int *argc, char ***argv)
 {
     int new_argc = 0;
-    char **new_argv = malloc(*argc * sizeof(char *));
+    char **new_argv = malloc((*argc + 1) * sizeof(char *));
     if (!new_argv) return -1;
+
+    /* Only honour forwarded env when we are already root (i.e. re-exec'd by
+     * pkexec). When unprivileged, --env- args are dropped and
+     * elevate_if_necessary() regenerates them from the real environment. */
+    int apply = geteuid() == 0;
 
     for (int i = 0; i < *argc; i++) {
         if (strncmp((*argv)[i], "--env-", 6) == 0) {
             const char *eq = strchr((*argv)[i] + 6, '=');
-            if (eq && eq > (*argv)[i] + 6) {
+            if (apply && eq && eq > (*argv)[i] + 6) {
                 int namelen = (int)(eq - ((*argv)[i] + 6));
                 char name[256];
                 if (namelen < (int)sizeof(name)) {
                     memcpy(name, (*argv)[i] + 6, namelen);
                     name[namelen] = '\0';
-                    setenv(name, eq + 1, 1);
+                    if (env_name_allowed(name))
+                        setenv(name, eq + 1, 1);
                 }
             }
         } else {
             new_argv[new_argc++] = (*argv)[i];
         }
     }
+    new_argv[new_argc] = NULL;
 
     *argc = new_argc;
     *argv = new_argv;
@@ -123,6 +146,10 @@ int main(int argc, char *argv[])
 
     restore_env(&argc, &argv);
     elevate_if_necessary(argc, argv);
+
+    /* Running as root from here on: never resolve helpers (dmidecode,
+     * modprobe) through a caller-influenced PATH. */
+    setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 
     /* Force C locale for numeric formatting (dots, not commas) */
     setlocale(LC_NUMERIC, "C");
