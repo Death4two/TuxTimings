@@ -1,5 +1,9 @@
 obj-m := tuxbench.o
-ccflags-y += -mavx2
+tuxbench-y := tb_main.o tb_avx2.o
+# Only the AVX2 helper may use vector registers; everything else must stay
+# general-register-only, because kernel code may touch FPU/SIMD state only
+# between kernel_fpu_begin() and kernel_fpu_end().
+CFLAGS_tb_avx2.o += -mavx2
 
 KVER  ?= $(shell uname -r)
 KDIR  ?= /lib/modules/$(KVER)/build
