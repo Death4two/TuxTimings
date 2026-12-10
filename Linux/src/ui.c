@@ -546,6 +546,25 @@ static void refresh_ui(app_widgets_t *w)
     set_label_fmt(w->lbl_phy_rdl, "%u", d->phy_rdl);
     set_label_fmt(w->lbl_phy_wrd, "%u", d->phy_wrd);
 
+    /* Timings could not be read (SMN unavailable): show "—", not zeros */
+    if (!have_dram) {
+        GtkWidget *timing_lbls[] = {
+            w->lbl_tcl, w->lbl_trcd_rd, w->lbl_trcd_wr, w->lbl_trp,
+            w->lbl_tras, w->lbl_trc, w->lbl_trrds, w->lbl_trrdl,
+            w->lbl_tfaw, w->lbl_twr, w->lbl_tcwl, w->lbl_trfc_ns,
+            w->lbl_rfc, w->lbl_rfc2, w->lbl_rfcsb, w->lbl_rtp,
+            w->lbl_wtrs, w->lbl_wtrl, w->lbl_rdwr, w->lbl_wrrd,
+            w->lbl_rdrd_sc, w->lbl_rdrd_sd, w->lbl_rdrd_dd, w->lbl_wrwr_sc,
+            w->lbl_wrwr_sd, w->lbl_wrwr_dd, w->lbl_refi, w->lbl_trefi_ns,
+            w->lbl_wrpre, w->lbl_rdpre, w->lbl_rdrd_scl, w->lbl_wrwr_scl,
+            w->lbl_cke, w->lbl_xp, w->lbl_trc_page, w->lbl_mod,
+            w->lbl_mod_pda, w->lbl_mrd, w->lbl_mrd_pda, w->lbl_stag,
+            w->lbl_stag_sb, w->lbl_phy_wrl, w->lbl_phy_rdl, w->lbl_phy_wrd,
+        };
+        for (size_t ti = 0; ti < G_N_ELEMENTS(timing_lbls); ti++)
+            set_label_text(timing_lbls[ti], "—");
+    }
+
     /* Footer mem type */
     const char *mem_str = s->memory.type == MEM_DDR5 ? "DDR5" :
                           s->memory.type == MEM_DDR4 ? "DDR4" : "—";

@@ -45,8 +45,8 @@ static uint32_t read_smn(uint32_t address)
 /*
  * Find the first populated UMC channel (ZenStates-Core style): channels are
  * spaced 1 << 20 apart in SMN space on Zen2/3 (DDR4) and Zen4/5 (DDR5).
- * A channel is disabled when bit 19 of 0x50DF0 is set; a config value of 0 or
- * 0xFFFFFFFF means the UMC instance is absent.
+ * A channel is used when bit 19 of 0x50DF0 is clear and a DIMM is present
+ * (bit 0 of 0x50000 or 0x50008); 0xFFFFFFFF means the UMC is absent.
  * Returns 1 and sets *offset on success, 0 if SMN is unreadable.
  */
 static int find_umc_offset(uint32_t *offset)
@@ -58,9 +58,16 @@ static int find_umc_offset(uint32_t *offset)
         if (!read_smn_ok(off | 0x50DF0, &cfg))
             continue;
         any_read = 1;
-        if (cfg == 0 || cfg == 0xFFFFFFFFu)
-            continue;
+        if (cfg == 0xFFFFFFFFu)
+            continue;               /* UMC instance absent */
         if (bit_slice(cfg, 19, 19))
+            continue;               /* channel disabled */
+        /* ZenStates-Core: only use a channel with a DIMM present
+         * (bit 0 of 0x50000 / 0x50008 = chip-select base enabled) */
+        uint32_t cs0 = 0, cs1 = 0;
+        read_smn_ok(off | 0x50000, &cs0);
+        read_smn_ok(off | 0x50008, &cs1);
+        if (!bit_slice(cs0, 0, 0) && !bit_slice(cs1, 0, 0))
             continue;
         *offset = off;
         return 1;

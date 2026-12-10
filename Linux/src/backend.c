@@ -624,6 +624,7 @@ static void read_spd_temps(smu_metrics_t *m)
         snprintf(tpath, sizeof(tpath), "/sys/class/hwmon/%s/temp1_input", ent->d_name);
         if (!file_exists(tpath)) continue;
         int raw = read_int_file(tpath);
+        if (raw == 0) continue;     /* read failed (e.g. device suspended) */
         float c = raw / 1000.0f;
         if (c < 0.0f || c > 150.0f) continue;
 

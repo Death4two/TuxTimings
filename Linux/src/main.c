@@ -165,6 +165,7 @@ int main(int argc, char *argv[])
     if (!backend_is_supported()) {
         fprintf(stderr, "TuxTimings: ryzen_smu driver not found at /sys/kernel/ryzen_smu_drv/\n"
                         "Please install the ryzen_smu kernel module.\n");
+        backend_cleanup();      /* unload ryzen_smu if we loaded it */
         return 1;
     }
 

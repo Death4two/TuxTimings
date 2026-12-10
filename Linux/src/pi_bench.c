@@ -243,7 +243,7 @@ void pi_bench_run(int n_digits, pi_results_t *out)
 
     int nstarted = 0;
     for (int i = 0; i < nthreads; i++) {
-        if (pthread_create(&tids[i], NULL, bs_queue_worker, &q) == 0)
+        if (pthread_create(&tids[nstarted], NULL, bs_queue_worker, &q) == 0)
             nstarted++;
     }
     for (int i = 0; i < nstarted; i++)
