@@ -9,7 +9,7 @@
 
 /* ── CSS theme (GitHub dark) ────────────────────────────────────────── */
 
-#define APP_VERSION "v1.0.5"
+#define APP_VERSION "v1.0.6"
 
 /* float→double promotion in variadic snprintf calls is harmless here */
 #pragma GCC diagnostic ignored "-Wdouble-promotion"
@@ -28,11 +28,24 @@ static const char *css_data =
     "notebook > header > tabs > tab { color: #8B949E; background: transparent; padding: 6px 16px; font-size: 0.9em; }\n"
     "notebook > header > tabs > tab:checked { color: #E6EDF3; border-bottom: 2px solid #3FB950; }\n"
     "notebook > stack { background: transparent; }\n"
+    /* Themes (notably light Adwaita, which GTK falls back to when running
+     * as root without access to the user's color-scheme preference) paint
+     * buttons with background-image/box-shadow on top of background-color.
+     * Clear those so the dark palette below always applies. */
+    "button, dropdown > button { background-image: none; box-shadow: none; text-shadow: none; }\n"
     "dropdown { background-color: #161B22; color: #E6EDF3; font-size: 0.9em; }\n"
-    "dropdown > button { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; }\n"
+    "dropdown > button { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; }\n"
+    "dropdown > button:hover, dropdown > button:checked { background-color: #21262D; }\n"
+    "dropdown arrow { color: #8B949E; }\n"
+    "popover > contents { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; box-shadow: none; }\n"
+    "popover > arrow { background-color: #161B22; border-color: #30363D; }\n"
+    "popover listview, popover list { background: transparent; color: #E6EDF3; }\n"
+    "popover row { background: transparent; color: #E6EDF3; }\n"
+    "popover row:hover, popover row:selected { background-color: #30363D; }\n"
     "scrolledwindow { background: transparent; }\n"
     "button { background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; padding: 4px 12px; font-size: 0.85em; }\n"
     "button:hover { background-color: #30363D; }\n"
+    "button:active, button:checked { background-color: #30363D; }\n"
     "button:disabled { opacity: 0.4; }\n";
 
 static void load_css(void)
@@ -44,6 +57,24 @@ static void load_css(void)
         GTK_STYLE_PROVIDER(provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(provider);
+}
+
+/* The UI is a fixed dark design. Ask GTK for the dark theme variant so
+ * stock widgets (popovers, text views, scrollbars) match it, even when
+ * running as root where the desktop's color-scheme preference is unreadable. */
+static void prefer_dark_theme(void)
+{
+    GtkSettings *settings = gtk_settings_get_default();
+    if (!settings) return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(settings);
+    GParamSpec *ps = g_object_class_find_property(klass, "gtk-interface-color-scheme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE)) {
+        g_object_set(settings, "gtk-interface-color-scheme", 2 /* GTK_INTERFACE_COLOR_SCHEME_DARK */, NULL);
+        return;
+    }
+    ps = g_object_class_find_property(klass, "gtk-application-prefer-dark-theme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE))
+        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, NULL);
 }
 
 /* ── HiDPI fix for running elevated via pkexec ──────────────────────────
@@ -425,8 +456,10 @@ static void refresh_ui(app_widgets_t *w)
     set_label_fmt(w->lbl_fclk, "%.0f MHz", m->fclk_mhz);
     set_label_fmt(w->lbl_uclk, "%.0f MHz", m->uclk_mhz);
     set_label_fmt(w->lbl_bclk, "%.1f MHz", m->bclk_mhz);
-    set_label_text(w->lbl_gdm, d->gdm_enabled ? "True" : "False");
-    set_label_text(w->lbl_powerdown, d->power_down_enabled ? "True" : "False");
+    /* dram.c leaves cmd2t empty when timings could not be read */
+    int have_dram = d->cmd2t[0] != '\0';
+    set_label_text(w->lbl_gdm, !have_dram ? "—" : d->gdm_enabled ? "True" : "False");
+    set_label_text(w->lbl_powerdown, !have_dram ? "—" : d->power_down_enabled ? "True" : "False");
 
     /* SPD temp */
     if (mi >= 0 && mi < m->spd_temps_count)
@@ -513,6 +546,25 @@ static void refresh_ui(app_widgets_t *w)
     set_label_fmt(w->lbl_phy_rdl, "%u", d->phy_rdl);
     set_label_fmt(w->lbl_phy_wrd, "%u", d->phy_wrd);
 
+    /* Timings could not be read (SMN unavailable): show "—", not zeros */
+    if (!have_dram) {
+        GtkWidget *timing_lbls[] = {
+            w->lbl_tcl, w->lbl_trcd_rd, w->lbl_trcd_wr, w->lbl_trp,
+            w->lbl_tras, w->lbl_trc, w->lbl_trrds, w->lbl_trrdl,
+            w->lbl_tfaw, w->lbl_twr, w->lbl_tcwl, w->lbl_trfc_ns,
+            w->lbl_rfc, w->lbl_rfc2, w->lbl_rfcsb, w->lbl_rtp,
+            w->lbl_wtrs, w->lbl_wtrl, w->lbl_rdwr, w->lbl_wrrd,
+            w->lbl_rdrd_sc, w->lbl_rdrd_sd, w->lbl_rdrd_dd, w->lbl_wrwr_sc,
+            w->lbl_wrwr_sd, w->lbl_wrwr_dd, w->lbl_refi, w->lbl_trefi_ns,
+            w->lbl_wrpre, w->lbl_rdpre, w->lbl_rdrd_scl, w->lbl_wrwr_scl,
+            w->lbl_cke, w->lbl_xp, w->lbl_trc_page, w->lbl_mod,
+            w->lbl_mod_pda, w->lbl_mrd, w->lbl_mrd_pda, w->lbl_stag,
+            w->lbl_stag_sb, w->lbl_phy_wrl, w->lbl_phy_rdl, w->lbl_phy_wrd,
+        };
+        for (size_t ti = 0; ti < G_N_ELEMENTS(timing_lbls); ti++)
+            set_label_text(timing_lbls[ti], "—");
+    }
+
     /* Footer mem type */
     const char *mem_str = s->memory.type == MEM_DDR5 ? "DDR5" :
                           s->memory.type == MEM_DDR4 ? "DDR4" : "—";
@@ -581,7 +633,8 @@ static void refresh_ui(app_widgets_t *w)
 /* Timer callback */
 static gboolean on_refresh(gpointer user_data)
 {
-    setlocale(LC_NUMERIC, "C");
+    /* LC_NUMERIC is set once in on_activate(); calling setlocale() here
+     * every tick would race with benchmark worker threads. */
     app_widgets_t *w = (app_widgets_t *)user_data;
     refresh_ui(w);
     return G_SOURCE_CONTINUE;
@@ -666,7 +719,11 @@ static void on_bench_run(GtkButton *btn, gpointer user_data)
     set_label_text(w->lbl_bench_status, "Running…");
 
     bench_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_bench_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        return;
+    }
     job->w = w;
     memset(&job->results, 0, sizeof(job->results));
     g_thread_unref(g_thread_new("bench", bench_thread, job));
@@ -718,7 +775,12 @@ static void on_pi_run(GtkButton *btn, gpointer user_data)
     if (sel >= G_N_ELEMENTS(digit_counts)) sel = 0;
 
     pi_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_pi_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        gtk_widget_set_sensitive(w->combo_pi_digits, TRUE);
+        return;
+    }
     job->w        = w;
     job->n_digits = digit_counts[sel];
     memset(&job->results, 0, sizeof(job->results));
@@ -839,10 +901,28 @@ static void on_module_changed(GtkDropDown *dropdown, GParamSpec *pspec, gpointer
 
 static app_widgets_t s_widgets;
 
+static guint s_refresh_id = 0;
+
+static void on_window_destroy(GtkWidget *win, gpointer user_data)
+{
+    (void)win; (void)user_data;
+    if (s_refresh_id) {
+        g_source_remove(s_refresh_id);
+        s_refresh_id = 0;
+    }
+}
+
 static void on_activate(GtkApplication *app, gpointer user_data)
 {
     (void)user_data;
     app_widgets_t *w = &s_widgets;
+
+    /* A second activation (e.g. launching again while running) must not
+     * wipe the live widget state or add a second refresh timer. */
+    if (w->window) {
+        gtk_window_present(GTK_WINDOW(w->window));
+        return;
+    }
     memset(w, 0, sizeof(*w));
     w->selected_module = 0;
 
@@ -853,6 +933,7 @@ static void on_activate(GtkApplication *app, gpointer user_data)
 
     /* Undo the font-DPI doubling that occurs when elevated on Wayland */
     fix_elevated_wayland_dpi();
+    prefer_dark_theme();
 
     /* Window */
     w->window = gtk_application_window_new(app);
@@ -926,7 +1007,8 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     refresh_ui(w);
 
     /* 1-second refresh timer */
-    g_timeout_add(1000, on_refresh, w);
+    g_signal_connect(w->window, "destroy", G_CALLBACK(on_window_destroy), NULL);
+    s_refresh_id = g_timeout_add(1000, on_refresh, w);
 
     gtk_window_present(GTK_WINDOW(w->window));
 }

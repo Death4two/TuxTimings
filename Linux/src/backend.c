@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <math.h>
+#include <signal.h>
 
 #define SMU_PATH "/sys/kernel/ryzen_smu_drv"
 
@@ -27,9 +28,14 @@ static void run_shell(const char *cmd) { int r = system(cmd); (void)r; }
 /* ── Cached static data ─────────────────────────────────────────────── */
 static int  s_cached_static = 0;
 static int  s_physical_cores = -1;
-static int  s_loaded_aod_voltages = 0;
-static int  s_loaded_ryzen_smu    = 0;
-static int  s_loaded_tuxbench     = 0;
+/* Set only for modules this process loaded itself; backend_cleanup()
+ * unloads exactly these. volatile sig_atomic_t: read from signal handler. */
+static volatile sig_atomic_t s_loaded_aod_voltages = 0;
+static volatile sig_atomic_t s_loaded_ryzen_smu    = 0;
+static volatile sig_atomic_t s_loaded_tuxbench     = 0;
+/* Which modules were already present before we touched anything. */
+static int s_premod_snapshot = 0;
+static int s_pre_aod_voltages, s_pre_ryzen_smu, s_pre_tuxbench;
 static char s_processor_name[STR_LEN];
 static char s_board_product[STR_LEN];
 static char s_bios_version[STR_LEN];
@@ -128,23 +134,31 @@ static void parse_dmidecode_processor(void)
     free(out);
 }
 
+/* Run "dmidecode -s <keyword>" and store the first non-comment line.
+ * dmidecode prints "# No SMBIOS nor DMI entry point found..." and similar
+ * diagnostics as '#' lines; those must not be shown as data. */
+static void dmi_string(const char *keyword, char *buf, size_t sz)
+{
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "dmidecode -s %s 2>/dev/null", keyword);
+    buf[0] = '\0';
+    char *out = run_command(cmd);
+    if (!out) return;
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        while (*line == ' ' || *line == '\t') line++;
+        if (*line == '\0' || *line == '#') continue;
+        snprintf(buf, sz, "%s", line);
+        break;
+    }
+    free(out);
+}
+
 static void parse_dmidecode_board(void)
 {
-    char *out = run_command("dmidecode -s baseboard-product-name");
-    if (out) { snprintf(s_board_product, STR_LEN, "%s", out); free(out); }
-    /* trim trailing newline */
-    char *nl = strchr(s_board_product, '\n');
-    if (nl) *nl = '\0';
-
-    out = run_command("dmidecode -s bios-version");
-    if (out) { snprintf(s_bios_version, STR_LEN, "%s", out); free(out); }
-    nl = strchr(s_bios_version, '\n');
-    if (nl) *nl = '\0';
-
-    out = run_command("dmidecode -s bios-release-date");
-    if (out) { snprintf(s_bios_date, STR_SHORT, "%s", out); free(out); }
-    nl = strchr(s_bios_date, '\n');
-    if (nl) *nl = '\0';
+    dmi_string("baseboard-product-name", s_board_product, sizeof(s_board_product));
+    dmi_string("bios-version",           s_bios_version,  sizeof(s_bios_version));
+    dmi_string("bios-release-date",      s_bios_date,     sizeof(s_bios_date));
 }
 
 static uint64_t parse_capacity(const char *val)
@@ -434,7 +448,7 @@ static void read_total_memory(char *buf, size_t sz)
 static mem_type_t mem_type_for_codename(int idx)
 {
     switch (idx) {
-    case 23: return MEM_DDR5;
+    case 20: case 23: return MEM_DDR5;   /* Raphael, Granite Ridge (AM5) */
     case 4: case 9: case 10: case 12: case 18: case 19:
         return MEM_DDR4;
     default: return MEM_UNKNOWN;
@@ -582,14 +596,19 @@ static void apply_per_core_temps_hwmon(smu_metrics_t *m)
 
 /* ── SPD5118 DIMM temps ─────────────────────────────────────────────── */
 
+/* SPD hub sensors (spd5118) live at I2C address 0x50 + slot. readdir() on
+ * /sys/class/hwmon returns entries in hash order, so collect them with their
+ * (bus, address) key and sort, giving temperatures in DIMM slot order. */
 static void read_spd_temps(smu_metrics_t *m)
 {
-    /* Try hwmon entries named spd5118 */
+    struct { uint32_t key; float c; } found[16];
+    int nfound = 0;
+
+    m->spd_temps_count = 0;
     DIR *hwmon = opendir("/sys/class/hwmon");
     if (!hwmon) return;
     struct dirent *ent;
-    m->spd_temps_count = 0;
-    while ((ent = readdir(hwmon)) && m->spd_temps_count < MAX_MODULES) {
+    while ((ent = readdir(hwmon)) && nfound < 16) {
         if (ent->d_name[0] == '.') continue;
         char namepath[640], name[64];
         snprintf(namepath, sizeof(namepath), "/sys/class/hwmon/%s/name", ent->d_name);
@@ -603,13 +622,38 @@ static void read_spd_temps(smu_metrics_t *m)
 
         char tpath[640];
         snprintf(tpath, sizeof(tpath), "/sys/class/hwmon/%s/temp1_input", ent->d_name);
+        if (!file_exists(tpath)) continue;
         int raw = read_int_file(tpath);
-        if (raw == 0) continue;
+        if (raw == 0) continue;     /* read failed (e.g. device suspended) */
         float c = raw / 1000.0f;
-        if (c >= 0.0f && c <= 150.0f)
-            m->spd_temps_c[m->spd_temps_count++] = c;
+        if (c < 0.0f || c > 150.0f) continue;
+
+        /* device -> .../i2c-<bus>/<bus>-<addr hex> */
+        char devpath[640], target[640];
+        uint32_t key = 0xFFFFFFFFu;
+        snprintf(devpath, sizeof(devpath), "/sys/class/hwmon/%s/device", ent->d_name);
+        ssize_t tl = readlink(devpath, target, sizeof(target) - 1);
+        if (tl > 0) {
+            target[tl] = '\0';
+            const char *base = strrchr(target, '/');
+            unsigned bus, addr;
+            if (base && sscanf(base + 1, "%u-%x", &bus, &addr) == 2)
+                key = (bus << 16) | (addr & 0xFFFF);
+        }
+        found[nfound].key = key;
+        found[nfound].c = c;
+        nfound++;
     }
     closedir(hwmon);
+
+    for (int i = 1; i < nfound; i++) {
+        __typeof__(found[0]) v = found[i];
+        int j = i - 1;
+        while (j >= 0 && found[j].key > v.key) { found[j + 1] = found[j]; j--; }
+        found[j + 1] = v;
+    }
+    for (int i = 0; i < nfound && m->spd_temps_count < MAX_MODULES; i++)
+        m->spd_temps_c[m->spd_temps_count++] = found[i].c;
 }
 
 /* ── Fan speeds (Nuvoton nct6xxx) ───────────────────────────────────── */
@@ -652,6 +696,96 @@ static void read_fans(fan_reading_t *fans, int *count)
         if (found_any) break;
     }
     closedir(hwmon);
+}
+
+/* ── Logical CPU → physical core mapping ────────────────────────────── */
+
+/* Linux does not number SMT siblings as 2N/2N+1: on AMD the siblings of
+ * cpu N are typically N and N+ncores (e.g. 0,16 on a 16-core part). Map each
+ * logical CPU to a dense physical-core index ordered by
+ * (physical_package_id, core_id) so per-core aggregates are correct. */
+static int s_cpu_core_map[MAX_LOGICAL_CPUS];
+static int s_cpu_core_map_valid = 0;
+static int s_cpu_core_count = 0;
+
+static void build_cpu_core_map(void)
+{
+    if (s_cpu_core_map_valid) return;
+    s_cpu_core_map_valid = 1;
+
+    uint32_t keys[MAX_LOGICAL_CPUS];
+    uint32_t uniq[MAX_LOGICAL_CPUS];
+    int nuniq = 0;
+
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        s_cpu_core_map[cpu] = -1;
+        keys[cpu] = UINT32_MAX;
+
+        char path[256];
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/topology/physical_package_id", cpu);
+        if (!file_exists(path)) continue;   /* CPU absent or offline */
+        int pkg = read_int_file(path);
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
+        if (!file_exists(path)) continue;
+        int core = read_int_file(path);
+        if (pkg < 0 || core < 0) continue;
+
+        uint32_t key = ((uint32_t)pkg << 16) | ((uint32_t)core & 0xFFFF);
+        keys[cpu] = key;
+        int dup = 0;
+        for (int i = 0; i < nuniq; i++)
+            if (uniq[i] == key) { dup = 1; break; }
+        if (!dup) uniq[nuniq++] = key;
+    }
+
+    /* insertion sort — at most a few hundred entries, done once */
+    for (int i = 1; i < nuniq; i++) {
+        uint32_t k = uniq[i];
+        int j = i - 1;
+        while (j >= 0 && uniq[j] > k) { uniq[j + 1] = uniq[j]; j--; }
+        uniq[j + 1] = k;
+    }
+
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        if (keys[cpu] == UINT32_MAX) continue;
+        for (int i = 0; i < nuniq; i++)
+            if (uniq[i] == keys[cpu]) { s_cpu_core_map[cpu] = i; break; }
+    }
+    s_cpu_core_count = nuniq;
+}
+
+/* Average per-logical-CPU values into per-physical-core values.
+ * Values <= 0 are ignored when skip_nonpositive is set. Returns core count. */
+static int aggregate_per_core(const float *logical, int logical_count,
+                              int skip_nonpositive, float *out_cores)
+{
+    build_cpu_core_map();
+
+    float sum[MAX_CORES] = {0};
+    int   cnt[MAX_CORES] = {0};
+    int ncores = s_cpu_core_count;
+
+    if (ncores <= 0) {
+        /* Topology unavailable: fall back to one entry per logical CPU */
+        ncores = logical_count;
+        if (ncores > MAX_CORES) ncores = MAX_CORES;
+        for (int c = 0; c < ncores; c++) out_cores[c] = logical[c];
+        return ncores;
+    }
+    if (ncores > MAX_CORES) ncores = MAX_CORES;
+
+    for (int cpu = 0; cpu < logical_count && cpu < MAX_LOGICAL_CPUS; cpu++) {
+        int c = s_cpu_core_map[cpu];
+        if (c < 0 || c >= ncores) continue;
+        if (skip_nonpositive && logical[cpu] <= 0) continue;
+        sum[c] += logical[cpu];
+        cnt[c]++;
+    }
+    for (int c = 0; c < ncores; c++)
+        out_cores[c] = cnt[c] > 0 ? sum[c] / cnt[c] : 0;
+    return ncores;
 }
 
 /* ── /proc/stat per-core usage ──────────────────────────────────────── */
@@ -703,17 +837,8 @@ static void read_core_usage(smu_metrics_t *m)
     }
     fclose(f);
 
-    /* Aggregate SMT pairs: core N = avg(cpu 2N, cpu 2N+1) */
-    int max_core = (logical_count + 1) / 2;
-    if (max_core > MAX_CORES) max_core = MAX_CORES;
-    for (int c = 0; c < max_core; c++) {
-        int l0 = c * 2, l1 = c * 2 + 1;
-        float sum = 0; int cnt = 0;
-        if (l0 < logical_count) { sum += logical_usage[l0]; cnt++; }
-        if (l1 < logical_count) { sum += logical_usage[l1]; cnt++; }
-        m->core_usage_pct[c] = cnt > 0 ? sum / cnt : 0;
-    }
-    m->core_usage_count = max_core;
+    m->core_usage_count = aggregate_per_core(logical_usage, logical_count, 0,
+                                             m->core_usage_pct);
 }
 
 /* ── Per-core frequency from cpufreq ────────────────────────────────── */
@@ -727,25 +852,22 @@ static void read_core_freq(smu_metrics_t *m)
     for (int i = 0; i < MAX_LOGICAL_CPUS; i++) {
         char path[256];
         snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", i);
-        int khz = read_int_file(path);
-        if (khz <= 0) {
-            if (i > 0) break;
+        if (!file_exists(path)) {
+            /* stop at the first CPU that doesn't exist at all; an offline
+             * CPU (cpuN dir present, no cpufreq) is skipped instead */
+            char cpudir[64];
+            snprintf(cpudir, sizeof(cpudir), "/sys/devices/system/cpu/cpu%d", i);
+            if (!dir_exists(cpudir)) break;
             continue;
         }
+        int khz = read_int_file(path);
+        if (khz <= 0) continue;
         logical_freq[i] = khz / 1000.0f;
         if (i >= logical_count) logical_count = i + 1;
     }
 
-    int max_core = (logical_count + 1) / 2;
-    if (max_core > MAX_CORES) max_core = MAX_CORES;
-    for (int c = 0; c < max_core; c++) {
-        int l0 = c * 2, l1 = c * 2 + 1;
-        float sum = 0; int cnt = 0;
-        if (l0 < logical_count && logical_freq[l0] > 0) { sum += logical_freq[l0]; cnt++; }
-        if (l1 < logical_count && logical_freq[l1] > 0) { sum += logical_freq[l1]; cnt++; }
-        m->core_freq_mhz[c] = cnt > 0 ? sum / cnt : 0;
-    }
-    m->core_freq_count = max_core;
+    m->core_freq_count = aggregate_per_core(logical_freq, logical_count, 1,
+                                            m->core_freq_mhz);
 }
 
 /* ── BCLK from DMI Type 4 (External Clock field) ───────────────────── */
@@ -940,8 +1062,28 @@ static int read_pm_table_raw(float **out_floats, int *out_count)
 
 /* ── Public API ─────────────────────────────────────────────────────── */
 
+static int module_present(const char *name)
+{
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/module/%s", name);
+    return dir_exists(path);
+}
+
+/* Record which modules were loaded before this process modprobed anything,
+ * so cleanup never removes modules another tool (or the user) loaded. */
+static void snapshot_preloaded_modules(void)
+{
+    if (s_premod_snapshot) return;
+    s_premod_snapshot = 1;
+    s_pre_ryzen_smu    = module_present("ryzen_smu");
+    s_pre_aod_voltages = module_present("aod_voltages");
+    s_pre_tuxbench     = module_present("tuxbench");
+}
+
 int backend_is_supported(void)
 {
+    snapshot_preloaded_modules();
+
     char path[512];
     snprintf(path, sizeof(path), "%s/version", SMU_PATH);
     if (file_exists(path)) return 1;
@@ -949,10 +1091,12 @@ int backend_is_supported(void)
     /* Module may have been unloaded — try loading it now */
     const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
                      access("/sbin/modprobe",    X_OK) == 0 ? "/sbin/modprobe"    :
-                                                               "modprobe";
+                                                               "/usr/sbin/modprobe";
     char cmd[256];
     snprintf(cmd, sizeof(cmd), "%s ryzen_smu 2>/dev/null", mp);
     run_shell(cmd);
+    if (!s_pre_ryzen_smu && module_present("ryzen_smu"))
+        s_loaded_ryzen_smu = 1;
     return file_exists(path);
 }
 
@@ -962,10 +1106,11 @@ void backend_read_summary(system_summary_t *out)
 
     /* Load kernel modules and cache static data on first call */
     if (!s_cached_static) {
+        snapshot_preloaded_modules();
         /* Use absolute path — pkexec strips PATH */
         const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
                          access("/sbin/modprobe",    X_OK) == 0 ? "/sbin/modprobe"    :
-                                                                   "modprobe";
+                                                                   "/usr/sbin/modprobe";
         char cmd[256];
         snprintf(cmd, sizeof(cmd), "%s msr 2>/dev/null", mp);
         run_shell(cmd);
@@ -977,16 +1122,16 @@ void backend_read_summary(system_summary_t *out)
             snprintf(cmd, sizeof(cmd), "%s aod_voltages 2>/dev/null", mp);
             run_shell(cmd);
         }
-        /* Always unload on exit — these modules are only useful while the app runs */
-        if (file_exists("/sys/kernel/aod_voltages/mem_vddio"))
-            s_loaded_aod_voltages = 1;
-        if (file_exists("/sys/kernel/ryzen_smu_drv/version"))
-            s_loaded_ryzen_smu = 1;
         if (access("/sys/module/tuxbench", F_OK) != 0) {
             snprintf(cmd, sizeof(cmd), "%s tuxbench 2>/dev/null", mp);
             run_shell(cmd);
         }
-        if (access("/sys/module/tuxbench", F_OK) == 0)
+        /* Unload on exit only what this process loaded itself */
+        if (!s_pre_aod_voltages && module_present("aod_voltages"))
+            s_loaded_aod_voltages = 1;
+        if (!s_pre_ryzen_smu && module_present("ryzen_smu"))
+            s_loaded_ryzen_smu = 1;
+        if (!s_pre_tuxbench && module_present("tuxbench"))
             s_loaded_tuxbench = 1;
 
         /* Load nct6775 if no Nuvoton hwmon driver is active.
@@ -1086,11 +1231,12 @@ void backend_read_summary(system_summary_t *out)
         if (mem_freq <= 0.0f && max_cfg > 0)
             mem_freq = (float)max_cfg;
     } else {
-        /* Non-DDR4: prefer timing-derived hint, else fall back to MCLK MHz. */
-        if (mem_freq == 0 && out->metrics.mclk_mhz > 0)
-            mem_freq = out->metrics.mclk_mhz;
-        else if (mem_freq <= 0.0f && max_cfg > 0)
+        /* Non-DDR4: prefer timing-derived hint, then dmidecode MT/s, then
+         * MCLK. MCLK is the DRAM clock in MHz; data rate is 2x (DDR). */
+        if (mem_freq <= 0.0f && max_cfg > 0)
             mem_freq = (float)max_cfg;
+        else if (mem_freq <= 0.0f && out->metrics.mclk_mhz > 0)
+            mem_freq = out->metrics.mclk_mhz * 2.0f;
     }
     out->memory.frequency = mem_freq;
     read_total_memory(out->memory.total_capacity, sizeof(out->memory.total_capacity));

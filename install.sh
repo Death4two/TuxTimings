@@ -14,6 +14,10 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LINUX_DIR="$ROOT_DIR/Linux"
 INSTALL_DIR="/opt/TuxTimings"
 MAKE=/usr/bin/make
+# Portable CPU baseline for redistributable builds (--deb). Every Ryzen supports
+# AVX2 + clflushopt; AVX-512 paths are selected at runtime. A direct install
+# builds for the local CPU (Makefile default: -march=native).
+PORTABLE_ARCHFLAGS="-march=x86-64-v3 -mclflushopt"
 
 REAL_USER="${SUDO_USER:-$(whoami)}"
 REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
@@ -26,7 +30,7 @@ fi
 # Compatible with both dkms 2.x ("name, ver,") and dkms 3.x ("name/ver:")
 _dkms_ver() {
     dkms status "$1" 2>/dev/null \
-        | grep -oP "(?<=$1[/, ])[0-9][0-9.]*" | head -1
+        | grep -oP "(?<=$1/|$1, )[0-9][0-9.]*" | head -1
 }
 
 # ── Uninstall ─────────────────────────────────────────────────────────
@@ -92,11 +96,12 @@ fi
 if [ "${1:-}" = "--deb" ]; then
     echo "==> Building .deb package..."
 
-    # Build binary first
+    # Build binary first (portable arch flags: the .deb runs on other machines)
     if [ "$(id -u)" -eq 0 ]; then
-        su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean all"
+        su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean && '$MAKE' -C '$LINUX_DIR' ARCHFLAGS='$PORTABLE_ARCHFLAGS' all"
     else
-        "$MAKE" -C "$LINUX_DIR" clean all
+        "$MAKE" -C "$LINUX_DIR" clean
+        "$MAKE" -C "$LINUX_DIR" ARCHFLAGS="$PORTABLE_ARCHFLAGS" all
     fi
 
     # Prefer a version derived from git tags when available, otherwise fall back
@@ -112,7 +117,15 @@ if [ "${1:-}" = "--deb" ]; then
         # Translate git-describe output into something dpkg accepts.
         ver="${ver//-/.}"      # separators
         ver="${ver//_/.}"      # safety
-        PKG_VERSION="${ver//.g/+g}"  # "…+g<sha>" instead of "…g<sha>"
+        ver="${ver//.g/+g}"    # "…+g<sha>" instead of "…g<sha>"
+        # No tags: describe --always yields a bare SHA; dpkg versions must
+        # start with a digit.
+        if [ -n "$ver" ]; then
+            case "$ver" in
+                [0-9]*) PKG_VERSION="$ver" ;;
+                *)      PKG_VERSION="0~git$ver" ;;
+            esac
+        fi
     fi
     DEB_ROOT="$LINUX_DIR/deb-build/tuxtimings_${PKG_VERSION}_amd64"
     rm -rf "$LINUX_DIR/deb-build"
@@ -130,7 +143,7 @@ Version: $PKG_VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libgtk-4-1, libgmp10, policykit-1, dmidecode, kmod
+Depends: libgtk-4-1, libgmp10, pkexec | policykit-1, dmidecode, kmod
 Recommends: dkms, linux-headers-generic
 Maintainer: Death4two <https://github.com/Death4two>
 Description: AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)
@@ -147,14 +160,15 @@ EOF
 if [ "$(id -u)" -eq 0 ]; then
     exec /opt/TuxTimings/bin/tuxtimings "$@"
 fi
-ENV_ARGS=""
+# HOME / XDG_CONFIG_HOME are deliberately not forwarded: the root process
+# would otherwise write root-owned cache files into the user's home.
+ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME HOME; do
-    eval VAL=\$$VAR
-    [ -n "$VAL" ] && ENV_ARGS="$ENV_ARGS --env-$VAR=$VAL"
+           DBUS_SESSION_BUS_ADDRESS; do
+    [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
-[ -n "$WAYLAND_DISPLAY" ] && ENV_ARGS="$ENV_ARGS --env-GDK_BACKEND=wayland"
-exec pkexec /opt/TuxTimings/bin/tuxtimings $ENV_ARGS "$@"
+[ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")
+exec pkexec /opt/TuxTimings/bin/tuxtimings "${ARGS[@]}" "$@"
 LAUNCHER
     chmod 755 "$DEB_ROOT/usr/bin/tuxtimings"
 
@@ -189,6 +203,7 @@ Icon=tuxtimings
 Terminal=false
 Type=Application
 Categories=Utility;
+StartupWMClass=com.tuxtimings.app
 DESKTOP
 
     # Icon
@@ -217,9 +232,12 @@ if [ "$INSTALL_ONLY" -eq 0 ]; then
 
 echo "==> Building tuxtimings (C/GTK4)..."
 if [ "$(id -u)" -eq 0 ]; then
-    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean all"
+    # separate invocations: with MAKEFLAGS=-jN, "clean all" in one make can
+    # delete the freshly built binary
+    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean && '$MAKE' -C '$LINUX_DIR' all"
 else
-    "$MAKE" -C "$LINUX_DIR" clean all
+    "$MAKE" -C "$LINUX_DIR" clean
+    "$MAKE" -C "$LINUX_DIR" all
 fi
 
 fi # end INSTALL_ONLY check
@@ -244,14 +262,15 @@ cat > /usr/bin/tuxtimings << 'LAUNCHER'
 if [ "$(id -u)" -eq 0 ]; then
     exec /opt/TuxTimings/bin/tuxtimings "$@"
 fi
-ENV_ARGS=""
+# HOME / XDG_CONFIG_HOME are deliberately not forwarded: the root process
+# would otherwise write root-owned cache files into the user's home.
+ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME HOME; do
-    eval VAL=\$$VAR
-    [ -n "$VAL" ] && ENV_ARGS="$ENV_ARGS --env-$VAR=$VAL"
+           DBUS_SESSION_BUS_ADDRESS; do
+    [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
-[ -n "$WAYLAND_DISPLAY" ] && ENV_ARGS="$ENV_ARGS --env-GDK_BACKEND=wayland"
-exec pkexec /opt/TuxTimings/bin/tuxtimings $ENV_ARGS "$@"
+[ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")
+exec pkexec /opt/TuxTimings/bin/tuxtimings "${ARGS[@]}" "$@"
 LAUNCHER
 chmod +x /usr/bin/tuxtimings
 
@@ -287,15 +306,18 @@ Icon=tuxtimings
 Terminal=false
 Type=Application
 Categories=Utility;
+StartupWMClass=com.tuxtimings.app
 DESKTOP
 
 # Desktop shortcut
 DESKTOP_DIR="${REAL_HOME}/Desktop"
 [ ! -d "$DESKTOP_DIR" ] && \
     DESKTOP_DIR=$(su "$REAL_USER" -c 'xdg-user-dir DESKTOP 2>/dev/null' || true)
-if [ -d "$DESKTOP_DIR" ]; then
+# xdg-user-dir falls back to $HOME when no desktop dir exists: don't litter it.
+if [ -n "$DESKTOP_DIR" ] && [ -d "$DESKTOP_DIR" ] && \
+   [ "${DESKTOP_DIR%/}" != "${REAL_HOME%/}" ]; then
     cp /usr/share/applications/tuxtimings.desktop "$DESKTOP_DIR/"
-    chown "$REAL_USER":"$REAL_USER" "$DESKTOP_DIR/tuxtimings.desktop"
+    chown "$REAL_USER": "$DESKTOP_DIR/tuxtimings.desktop"
     chmod +x "$DESKTOP_DIR/tuxtimings.desktop"
 fi
 
@@ -334,23 +356,31 @@ install_aod_voltages() {
         return 0
     fi
 
-    local AOD_VER
+    local AOD_VER f
     AOD_VER=$(grep '^PACKAGE_VERSION=' "$AOD_SRC/dkms.conf" | cut -d= -f2 | tr -d '"')
     echo "==> Installing aod-voltages $AOD_VER via DKMS..."
 
     # Always refresh sources so upgrades (e.g. 0.4 → 0.5) are not skipped when the
     # old module still loads successfully.
     rmmod aod_voltages 2>/dev/null || true
-    for old_ver in $(dkms status 2>/dev/null | sed -n 's/^aod-voltages\/\([0-9.]*\).*/\1/p' | sort -u); do
+    # Matches both dkms 2.x ("name, ver,") and dkms 3.x ("name/ver:") output
+    for old_ver in $(dkms status aod-voltages 2>/dev/null \
+                     | grep -oP "(?<=aod-voltages/|aod-voltages, )[0-9][0-9.]*" | sort -u); do
         [ "$old_ver" = "$AOD_VER" ] && continue
         dkms remove aod-voltages/"$old_ver" --all 2>/dev/null || true
         rm -rf "/usr/src/aod-voltages-$old_ver"
     done
     dkms remove aod-voltages/"$AOD_VER" --all 2>/dev/null || true
 
+    # Registration removed above; now wipe sources so no stale files linger
     local DKMS_SRC="/usr/src/aod-voltages-$AOD_VER"
+    rm -rf "$DKMS_SRC"
     mkdir -p "$DKMS_SRC"
-    cp "$AOD_SRC/dkms.conf" "$AOD_SRC/Makefile" "$AOD_SRC"/*.c "$DKMS_SRC/"
+    cp "$AOD_SRC/dkms.conf" "$AOD_SRC/Makefile" "$DKMS_SRC/"
+    for f in "$AOD_SRC"/*.c; do
+        case "$f" in *.mod.c) continue ;; esac   # skip kbuild artifacts
+        cp "$f" "$DKMS_SRC/"
+    done
 
     if dkms add aod-voltages/"$AOD_VER" 2>/dev/null || true; then
         if dkms build aod-voltages/"$AOD_VER" && dkms install aod-voltages/"$AOD_VER"; then
@@ -378,22 +408,29 @@ install_tuxbench() {
         return 0
     fi
 
-    local TB_VER
+    local TB_VER f
     TB_VER=$(grep '^PACKAGE_VERSION=' "$TB_SRC/dkms.conf" | cut -d= -f2 | tr -d '"')
     echo "==> Installing tuxbench $TB_VER via DKMS..."
 
-    local DKMS_SRC="/usr/src/tuxbench-$TB_VER"
-    mkdir -p "$DKMS_SRC"
-    cp "$TB_SRC/dkms.conf" "$TB_SRC/Makefile" "$TB_SRC"/*.c "$TB_SRC"/*.h "$DKMS_SRC/"
-
     # Remove all versions except the current one so fresh source is always built
     rmmod tuxbench 2>/dev/null || true
-    dkms status tuxbench 2>/dev/null | grep -oP "(?<=tuxbench[/, ])[0-9][0-9.]*" | while read -r old_ver; do
+    dkms status tuxbench 2>/dev/null | grep -oP "(?<=tuxbench/|tuxbench, )[0-9][0-9.]*" | sort -u | while read -r old_ver; do
         [ "$old_ver" = "$TB_VER" ] && continue
         dkms remove tuxbench/"$old_ver" --all 2>/dev/null || true
         rm -rf "/usr/src/tuxbench-$old_ver"
     done
     dkms remove tuxbench/"$TB_VER" --all 2>/dev/null || true
+
+    # Registration removed above; now wipe and refresh sources so stale files
+    # (e.g. the old tuxbench.c) don't linger in the DKMS tree
+    local DKMS_SRC="/usr/src/tuxbench-$TB_VER"
+    rm -rf "$DKMS_SRC"
+    mkdir -p "$DKMS_SRC"
+    cp "$TB_SRC/dkms.conf" "$TB_SRC/Makefile" "$TB_SRC"/*.h "$DKMS_SRC/"
+    for f in "$TB_SRC"/*.c; do
+        case "$f" in *.mod.c) continue ;; esac   # skip kbuild artifacts
+        cp "$f" "$DKMS_SRC/"
+    done
 
     if dkms add tuxbench/"$TB_VER" 2>/dev/null || true; then
         if dkms build tuxbench/"$TB_VER" && dkms install tuxbench/"$TB_VER"; then

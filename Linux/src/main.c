@@ -9,35 +9,60 @@
 
 static void on_signal(int sig)
 {
-    (void)sig;
-    backend_cleanup();
-    _exit(0);
+    backend_cleanup();          /* async-signal-safe: fork/execl/waitpid */
+    _exit(128 + sig);
 }
 
 /* ── Restore environment variables from --env-VAR=VALUE args ────────── */
 
+/* Only these variables may be forwarded through pkexec. Anything else
+ * (LD_PRELOAD, PATH, GTK_MODULES, GIO_EXTRA_MODULES, ...) would let an
+ * unprivileged caller inject code into the root process. */
+static const char *const ENV_ALLOWLIST[] = {
+    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS", "GDK_BACKEND",
+    NULL
+};
+/* HOME and XDG_CONFIG_HOME are deliberately NOT forwarded: with them the
+ * root process writes root-owned caches (GL shader cache, fontconfig, GTK
+ * state) into the user's home, which the user then cannot update. */
+
+static int env_name_allowed(const char *name)
+{
+    for (int i = 0; ENV_ALLOWLIST[i]; i++)
+        if (strcmp(name, ENV_ALLOWLIST[i]) == 0) return 1;
+    return 0;
+}
+
 static int restore_env(int *argc, char ***argv)
 {
     int new_argc = 0;
-    char **new_argv = malloc(*argc * sizeof(char *));
+    char **new_argv = malloc((*argc + 1) * sizeof(char *));
     if (!new_argv) return -1;
+
+    /* Only honour forwarded env when we are already root (i.e. re-exec'd by
+     * pkexec). When unprivileged, --env- args are dropped and
+     * elevate_if_necessary() regenerates them from the real environment. */
+    int apply = geteuid() == 0;
 
     for (int i = 0; i < *argc; i++) {
         if (strncmp((*argv)[i], "--env-", 6) == 0) {
             const char *eq = strchr((*argv)[i] + 6, '=');
-            if (eq && eq > (*argv)[i] + 6) {
+            if (apply && eq && eq > (*argv)[i] + 6) {
                 int namelen = (int)(eq - ((*argv)[i] + 6));
                 char name[256];
                 if (namelen < (int)sizeof(name)) {
                     memcpy(name, (*argv)[i] + 6, namelen);
                     name[namelen] = '\0';
-                    setenv(name, eq + 1, 1);
+                    if (env_name_allowed(name))
+                        setenv(name, eq + 1, 1);
                 }
             }
         } else {
             new_argv[new_argc++] = (*argv)[i];
         }
     }
+    new_argv[new_argc] = NULL;
 
     *argc = new_argc;
     *argv = new_argv;
@@ -53,7 +78,7 @@ static void elevate_if_necessary(int argc, char **argv)
     /* Build argv for pkexec: pkexec <self> --env-VAR=VALUE ... [original args] */
     const char *env_vars[] = {
         "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
-        "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "HOME", NULL
+        "DBUS_SESSION_BUS_ADDRESS", NULL
     };
 
     /* Count env args */
@@ -77,12 +102,12 @@ static void elevate_if_necessary(int argc, char **argv)
     if (len <= 0) { free(new_argv); return; }
     self[len] = '\0';
 
-    /* Prefer installed path for polkit policy match */
-    const char *installed = "/opt/TuxTimings/bin/tuxtimings";
-    if (access(installed, X_OK) == 0)
-        new_argv[n++] = (char *)installed;
-    else
-        new_argv[n++] = self;
+    /* Elevate this very binary. (Previously the installed
+     * /opt/TuxTimings/bin/tuxtimings was preferred whenever present, so
+     * running a development build silently ran the installed version. The
+     * installed launcher calls pkexec on the /opt path itself, which is what
+     * the polkit policy matches.) */
+    new_argv[n++] = self;
 
     /* Add env forwarding args */
     char env_bufs[16][512];
@@ -118,11 +143,21 @@ static void elevate_if_necessary(int argc, char **argv)
 
 int main(int argc, char *argv[])
 {
-    signal(SIGTERM, on_signal);
-    signal(SIGINT,  on_signal);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT,  &sa, NULL);
+    sigaction(SIGHUP,  &sa, NULL);
+    sigaction(SIGQUIT, &sa, NULL);
 
     restore_env(&argc, &argv);
     elevate_if_necessary(argc, argv);
+
+    /* Running as root from here on: never resolve helpers (dmidecode,
+     * modprobe) through a caller-influenced PATH. */
+    setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 
     /* Force C locale for numeric formatting (dots, not commas) */
     setlocale(LC_NUMERIC, "C");
@@ -130,6 +165,7 @@ int main(int argc, char *argv[])
     if (!backend_is_supported()) {
         fprintf(stderr, "TuxTimings: ryzen_smu driver not found at /sys/kernel/ryzen_smu_drv/\n"
                         "Please install the ryzen_smu kernel module.\n");
+        backend_cleanup();      /* unload ryzen_smu if we loaded it */
         return 1;
     }
 

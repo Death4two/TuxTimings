@@ -28,9 +28,11 @@ Additional fields:
 | 11            | IOD hotspot temp (°C) |
 | 220           | Socket power (W) |
 | 275           | `vid` (Aggregate VID) |
-| 301–316       | `core_voltages[0–15]` (Per-core voltages, C0–C15) |
+| 309–324       | `core_voltages[0–15]` (Per-core voltages, C0–C15) — see note |
 | 333–348       | `core_temps_c[0–15]` (Per-core temps, °C) |
 | 349–364       | `core_clocks_ghz[0–15]` (Per-core clocks, GHz) |
+
+> **Unverified:** the code uses `core_voltage_start = 309` (309–324) for `0x00620205`. An earlier revision of this document listed 301–316. Which one is correct has not been confirmed on hardware; verify against a debug dump of a 16-core Granite Ridge PM table (per-core voltages should be ~0.2–1.5 V for every active core) before relying on these values.
 
 ---
 
@@ -76,8 +78,10 @@ Same as Raphael `0x00540104` **except**:
 
 | Index / Range | Field |
 | ------------- | ----- |
+| 56            | `vdd_misc` (VMISC rail) |
 | 74            | `uclk_mhz` (Memory controller clock) |
 | 78            | `mclk_mhz` (DRAM clock) |
+| 268           | `vddp` (VDDP rail; 0x00540104 uses 269) |
 | 309–324       | `core_voltages[0–15]` (Per-core voltages, C0–C15) |
 | 325–340       | `core_temps_c[0–15]` (Per-core temps, C0–C15, °C) |
 | 341–356       | `core_clocks_ghz[0–15]` (Per-core clocks, GHz; 16 cores) |
@@ -237,11 +241,26 @@ Note: Per-core voltage, temperature, and clock indices are not mapped (`core_vol
 | 5             | PPT |
 | 38            | Socket power |
 | 57            | `vid` (Aggregate VID) |
+| 11            | IOD hotspot temp (°C) |
 | 60            | `vddp` (VDDP rail) |
-| 61            | IOD hotspot temp / `vcore` (same index used for both) |
+| 61            | `vcore` (Core voltage) |
 | 65            | `vsoc` (SoC voltage) |
 | 104–107       | `core_voltages[0–3]` (Per-core voltages, 4 cores) |
 | 108–111       | `core_temps_c[0–3]` (Per-core temps, 4 cores, °C) |
 | 166           | `fclk_mhz` (Infinity Fabric clock) |
 | 167           | `uclk_mhz` (Memory controller clock) |
 | 168           | `mclk_mhz` (DRAM clock) |
+
+---
+
+### CPU temperature (`cpu_temp_idx`)
+
+| Family / versions | Index | Source |
+| ----------------- | ----- | ------ |
+| Matisse `0x2408xx`/`0x2409xx`, Vermeer `0x3808xx`/`0x3809xx` | 5 | `THM_VALUE` (Tctl); index 1 is PPT |
+| Renoir `0x37xxxx`, Cezanne `0x40xxxx`, Hawk Point `0x4Cxxxx` | 17 | `THM_VALUE` (Tctl, byte offset 0x44) |
+| Raphael, Granite Ridge, Raven Ridge | unknown (-1) | generic probe of 1, 448, 449, skipping any index the map uses for PPT / socket power / VID / named fields |
+
+### Unknown table versions
+
+An unlisted version falls back to the closest map of the same family (`version >> 16`: 0x62 Granite Ridge, 0x54 Raphael, 0x38 Vermeer, 0x24 Matisse, 0x40 Cezanne, 0x37 Renoir, 0x4C Hawk Point, 0x1E Raven). Where a family has single- and dual-CCD layouts, the one matching the physical core count is used, provided its per-core ranges fit in the table read. Unknown families fall back to Granite Ridge (`0x00620205` / `0x00620105` by the same rule).
