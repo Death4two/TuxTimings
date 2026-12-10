@@ -1,8 +1,8 @@
 # Maintainer: Death4two <https://github.com/Death4two>
 pkgbase=tuxtimings
 pkgname=('tuxtimings' 'tuxtimings-dkms')
-pkgver=1.0.5
-pkgrel=9
+pkgver=1.0.6
+pkgrel=1
 pkgdesc="AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)"
 arch=('x86_64')
 url="https://github.com/Death4two/TuxTimings"
