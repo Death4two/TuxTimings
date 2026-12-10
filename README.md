@@ -44,14 +44,22 @@ This uses the included PKGBUILD to build and install via pacman. The `aod-voltag
 sudo apt update
 
 # Runtime deps (needed to run/install the .deb)
-sudo apt install -y libgtk-4-1 libgmp10 policykit-1 dmidecode kmod
+# Debian 13+ / Ubuntu 24.04+ / Mint 22+: pkexec
+# Older releases (Debian 12, Ubuntu 22.04): replace pkexec with policykit-1
+sudo apt install -y libgtk-4-1 libgmp10 pkexec dmidecode kmod
 
 # Build deps (only needed if building from source / creating the .deb)
-sudo apt install -y build-essential pkg-config libgtk-4-dev libgmp-dev
+sudo apt install -y git build-essential pkg-config libgtk-4-dev libgmp-dev
 
+git clone https://github.com/Death4two/TuxTimings.git
+cd TuxTimings
 ./install.sh --deb
 sudo apt install ./tuxtimings_*.deb
 ```
+
+The `.deb` contains the app only. For memory voltages and the kernel-mode
+benchmark, also install the `aod-voltages` / `tuxbench` modules with `./install.sh`
+(requires `dkms` and your kernel headers).
 
 #### Any Linux (direct install)
 

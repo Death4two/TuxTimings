@@ -59,13 +59,14 @@ Same named entries as `0x00620205`. Per-core indices differ:
 | 3             | PPT |
 | 11            | IOD hotspot temp (°C) |
 | 29            | Socket power |
+| 56            | `vdd_misc` (VMISC rail) |
 | 70            | `fclk_mhz` (Infinity Fabric clock) |
-| 74            | `mclk_mhz` (DRAM clock) |
-| 78            | `uclk_mhz` (Memory controller clock) |
+| 74            | `uclk_mhz` (Memory controller clock) |
+| 78            | `mclk_mhz` (DRAM clock) |
 | 82            | `vsoc` (SoC voltage) |
-| 259           | `vddg_iod` (VDDG IOD rail) |
-| 261           | `vddg_ccd` (VDDG CCD rail) |
-| 269           | `vddp` (VDDP rail) |
+| 259           | `vddg_iod` (VDDG IOD rail; reads 0 on 1-CCD parts, not defined by ZenStates-Core for Zen 4) |
+| 261           | `vddg_ccd` (VDDG CCD rail; as above) |
+| 268           | `vddp` (VDDP rail, ZenStates-Core `CLDO_VDDP` 0x430) |
 | 271           | `vcore` (Core voltage) |
 | 275           | `vid` (Aggregate VID) |
 | 301–308       | `core_voltages[0–7]` (Per-core voltages, C0–C7) |
@@ -78,10 +79,6 @@ Same as Raphael `0x00540104` **except**:
 
 | Index / Range | Field |
 | ------------- | ----- |
-| 56            | `vdd_misc` (VMISC rail) |
-| 74            | `uclk_mhz` (Memory controller clock) |
-| 78            | `mclk_mhz` (DRAM clock) |
-| 268           | `vddp` (VDDP rail; 0x00540104 uses 269) |
 | 309–324       | `core_voltages[0–15]` (Per-core voltages, C0–C15) |
 | 325–340       | `core_temps_c[0–15]` (Per-core temps, C0–C15, °C) |
 | 341–356       | `core_clocks_ghz[0–15]` (Per-core clocks, GHz; 16 cores) |
@@ -234,6 +231,27 @@ Note: Per-core voltage, temperature, and clock indices are not mapped (`core_vol
 
 ---
 
+### Rembrandt — PM table `0x00450005` (Ryzen 6000 mobile, e.g. 6900HS)
+
+Named offsets from ZenStates-Core; per-core ranges and Tctl checked against the 6900HS dump in issue #10.
+
+| Index / Range | Field |
+| ------------- | ----- |
+| 3             | PPT |
+| 17            | Tctl (`cpu_temp_idx`) |
+| 114           | `vsoc` (SoC voltage, ZenStates-Core 0x1C8) |
+| 428           | `fclk_mhz` (0x6B0) |
+| 429           | `uclk_mhz` (0x6B4) |
+| 430           | `mclk_mhz` (0x6B8) |
+| 565           | `vddp` (0x8D4; reads 0 on the reference dump) |
+| 227–234       | `core_voltages[0–7]` |
+| 235–242       | `core_temps_c[0–7]` (°C) |
+| 251–258       | `core_clocks_ghz[0–7]` |
+
+VID, socket power and IOD hotspot are unknown for this table.
+
+---
+
 ### Raven Ridge — PM table `0x001E0004` (2500U APU)
 
 | Index / Range | Field |
@@ -263,4 +281,4 @@ Note: Per-core voltage, temperature, and clock indices are not mapped (`core_vol
 
 ### Unknown table versions
 
-An unlisted version falls back to the closest map of the same family (`version >> 16`: 0x62 Granite Ridge, 0x54 Raphael, 0x38 Vermeer, 0x24 Matisse, 0x40 Cezanne, 0x37 Renoir, 0x4C Hawk Point, 0x1E Raven). Where a family has single- and dual-CCD layouts, the one matching the physical core count is used, provided its per-core ranges fit in the table read. Unknown families fall back to Granite Ridge (`0x00620205` / `0x00620105` by the same rule).
+An unlisted version falls back to the closest map of the same family (`version >> 16`: 0x62 Granite Ridge, 0x54 Raphael, 0x38 Vermeer, 0x24 Matisse, 0x40 Cezanne, 0x37 Renoir, 0x4C Hawk Point, 0x45 Rembrandt, 0x1E Raven). Where a family has single- and dual-CCD layouts, the one matching the physical core count is used, provided its per-core ranges fit in the table read. Unknown families decode nothing (values show as "—"/0) rather than reading another family's indices. Please attach a debug dump to a GitHub issue so the family can be added.

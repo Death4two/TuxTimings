@@ -94,12 +94,16 @@ static const pm_family_map_t CEZANNE_400005 = {
 
 /* Raphael 0x540104 (7800X3D 8-core, PM table 0x00540104) */
 static const pm_family_map_t RAPHAEL_540104 = {
+    /* UCLK 0x128 / MCLK 0x138 / CLDO_VDDP 0x430 per ZenStates-Core
+     * (PowerTable.cs, 0x540104) and matching RAPHAEL_540004; previously
+     * UCLK/MCLK were swapped (visible only in 2:1 mode) and VDDP was read
+     * one entry too far. Checked against the Ryzen 7 7700 dump in issue #6. */
     .named = {
-        {11, F_IOD_HOTSPOT}, {70, F_FCLK}, {78, F_UCLK}, {74, F_MCLK},
-        {82, F_VSOC}, {259, F_VDDG_IOD}, {261, F_VDDG_CCD},
-        {269, F_VDDP}, {271, F_VCORE}
+        {11, F_IOD_HOTSPOT}, {56, F_VDD_MISC}, {70, F_FCLK}, {74, F_UCLK},
+        {78, F_MCLK}, {82, F_VSOC}, {259, F_VDDG_IOD}, {261, F_VDDG_CCD},
+        {268, F_VDDP}, {271, F_VCORE}
     },
-    .named_count = 9,
+    .named_count = 10,
     .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 29,
     .core_voltage_start = 301, .core_temp_start = 309, .core_clock_start = 317,
     .max_cores = 8,
@@ -226,6 +230,34 @@ static const pm_family_map_t HAWK_POINT_4C0009 = {
     .cpu_temp_idx = 17
 };
 
+/* Rembrandt 0x450005 (Ryzen 6000 mobile, e.g. 6900HS).
+ * FCLK/UCLK/MCLK/VDDCR_SOC/CLDO_VDDP from ZenStates-Core (0x6B0/0x6B4/0x6B8/
+ * 0x1C8/0x8D4). Per-core voltage/temperature/clock ranges and Tctl (17)
+ * checked against the 6900HS dump in issue #10: 0.71-0.77 V, ~58 C,
+ * 2.0-3.37 GHz, Tctl 58.9 C. VID, socket power and IOD hotspot unknown. */
+static const pm_family_map_t REMBRANDT_450005 = {
+    .named = {
+        {114, F_VSOC}, {428, F_FCLK}, {429, F_UCLK}, {430, F_MCLK},
+        {565, F_VDDP}
+    },
+    .named_count = 5,
+    .vid_idx = -1, .ppt_idx = 3, .socket_power_idx = -1,
+    .core_voltage_start = 227, .core_temp_start = 235, .core_clock_start = 251,
+    .max_cores = 8,
+    .cpu_temp_idx = 17
+};
+
+/* Used for PM table families with no known layout: decode nothing rather
+ * than misreading another family's indices (previously unknown families got
+ * the Granite Ridge map, e.g. Rembrandt showed FCLK 3 MHz and VSOC 50 V). */
+static const pm_family_map_t UNKNOWN_LAYOUT = {
+    .named_count = 0,
+    .vid_idx = -1, .ppt_idx = -1, .socket_power_idx = -1,
+    .core_voltage_start = -1, .core_temp_start = -1, .core_clock_start = -1,
+    .max_cores = 0,
+    .cpu_temp_idx = -1
+};
+
 /* Highest table index a map reads for per-core data, +1. */
 static int map_extent(const pm_family_map_t *m)
 {
@@ -274,12 +306,13 @@ static const pm_family_map_t *get_family_map(uint32_t version, int physical_core
     case 0x370003: return &RENOIR_370003;
     case 0x370005: return &RENOIR_370005;
     case 0x4C0009: return &HAWK_POINT_4C0009;
+    case 0x450005: return &REMBRANDT_450005;
     case 0x1E0004: return &RAVEN_1E0004;
     default:       break;
     }
 
     /* Unknown exact version: fall back to the closest map of the same
-     * family (version >> 16), then to Granite Ridge. */
+     * family (version >> 16); unknown families decode nothing. */
     uint32_t minor = version & 0xFF;
     switch (version >> 16) {
     case 0x62:
@@ -295,9 +328,9 @@ static const pm_family_map_t *get_family_map(uint32_t version, int physical_core
     case 0x40: return &CEZANNE_400005;
     case 0x37: return minor <= 0x03 ? &RENOIR_370003 : &RENOIR_370005;
     case 0x4C: return &HAWK_POINT_4C0009;
+    case 0x45: return &REMBRANDT_450005;
     case 0x1E: return &RAVEN_1E0004;
-    default:
-        return pick_by_cores(&GRANITE_620205, &GRANITE_620105, physical_cores, count);
+    default:   return &UNKNOWN_LAYOUT;
     }
 }
 
@@ -343,6 +376,8 @@ static bool index_used_by_map(const pm_family_map_t *map, int idx)
 
 static float try_plausible_temp(const pm_family_map_t *map, const float *t, int count)
 {
+    if (map->named_count == 0)      /* UNKNOWN_LAYOUT: don't guess */
+        return 0.0f;
     if (map->cpu_temp_idx >= 0) {
         float v = safe_get(t, count, map->cpu_temp_idx);
         return (v >= 1.0f && v <= 150.0f) ? v : 0.0f;

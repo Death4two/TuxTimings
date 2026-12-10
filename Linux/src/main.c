@@ -141,8 +141,26 @@ static void elevate_if_necessary(int argc, char **argv)
 
 /* ── Main ───────────────────────────────────────────────────────────── */
 
+/* As root, GTK cannot connect to the user's D-Bus session bus (the bus
+ * rejects other UIDs) and logs "Unable to acquire session bus" on every
+ * start. It is harmless - the app does not use D-Bus - but users report it
+ * as an error (GitHub #12, #13), so drop exactly that message when root. */
+static GLogWriterOutput log_writer(GLogLevelFlags level, const GLogField *fields,
+                                   gsize n_fields, gpointer user_data)
+{
+    if (geteuid() == 0 && (level & G_LOG_LEVEL_WARNING)) {
+        for (gsize i = 0; i < n_fields; i++) {
+            if (strcmp(fields[i].key, "MESSAGE") == 0 && fields[i].length < 0 &&
+                strstr((const char *)fields[i].value, "Unable to acquire session bus"))
+                return G_LOG_WRITER_HANDLED;
+        }
+    }
+    return g_log_writer_default(level, fields, n_fields, user_data);
+}
+
 int main(int argc, char *argv[])
 {
+    g_log_set_writer_func(log_writer, NULL, NULL);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_signal;
