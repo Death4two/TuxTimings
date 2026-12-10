@@ -143,7 +143,7 @@ Version: $PKG_VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libgtk-4-1, libgmp10, policykit-1, dmidecode, kmod
+Depends: libgtk-4-1, libgmp10, pkexec | policykit-1, dmidecode, kmod
 Recommends: dkms, linux-headers-generic
 Maintainer: Death4two <https://github.com/Death4two>
 Description: AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)
@@ -231,9 +231,12 @@ if [ "$INSTALL_ONLY" -eq 0 ]; then
 
 echo "==> Building tuxtimings (C/GTK4)..."
 if [ "$(id -u)" -eq 0 ]; then
-    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean all"
+    # separate invocations: with MAKEFLAGS=-jN, "clean all" in one make can
+    # delete the freshly built binary
+    su "$REAL_USER" -c "'$MAKE' -C '$LINUX_DIR' clean && '$MAKE' -C '$LINUX_DIR' all"
 else
-    "$MAKE" -C "$LINUX_DIR" clean all
+    "$MAKE" -C "$LINUX_DIR" clean
+    "$MAKE" -C "$LINUX_DIR" all
 fi
 
 fi # end INSTALL_ONLY check

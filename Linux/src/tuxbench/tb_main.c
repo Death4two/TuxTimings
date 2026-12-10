@@ -161,6 +161,8 @@ static void tb_shuffle(size_t *arr, size_t n, u64 *rng)
         do { r = xorshift64(rng); } while (r < threshold);
         size_t j = (size_t)(r % range);
         size_t tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+        if ((i & 0xFFFF) == 0)
+            cond_resched();
     }
 }
 
@@ -224,8 +226,11 @@ static u64 tb_latency_body(size_t buf_bytes, long long min_iters,
         size_t i;
         for (i = 0; i < n_nodes; i++) indices[i] = i;
         tb_shuffle(indices, n_nodes, &rng);
-        for (i = 0; i < n_nodes - 1; i++)
+        for (i = 0; i < n_nodes - 1; i++) {
             nodes[indices[i]].next = &nodes[indices[i + 1]];
+            if ((i & 0xFFFF) == 0)
+                cond_resched();
+        }
         nodes[indices[n_nodes - 1]].next = &nodes[indices[0]];
     }
 
@@ -235,8 +240,11 @@ static u64 tb_latency_body(size_t buf_bytes, long long min_iters,
     {
         tb_node_t *p = &nodes[0];
         size_t j;
-        for (j = 0; j < n_nodes; j++)
+        for (j = 0; j < n_nodes; j++) {
             p = p->next;
+            if ((j & 0xFFFF) == 0)
+                cond_resched();
+        }
         WRITE_ONCE(nodes[0].pad[0], (char)(uintptr_t)p);
     }
 
@@ -268,6 +276,10 @@ static u64 tb_latency_body(size_t buf_bytes, long long min_iters,
         }
         t1 = ktime_get_ns();
         migrate_enable();
+        /* SCHED_FIFO and possibly tens of seconds in total: give
+         * non-preemptible (PREEMPT_NONE/VOLUNTARY) kernels a scheduling
+         * point between samples to avoid soft lockups / RCU stalls. */
+        cond_resched();
 
         /* prevent optimising away the pointer chase */
         WRITE_ONCE(nodes[0].pad[0], (char)(uintptr_t)p);
