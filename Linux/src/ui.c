@@ -28,11 +28,24 @@ static const char *css_data =
     "notebook > header > tabs > tab { color: #8B949E; background: transparent; padding: 6px 16px; font-size: 0.9em; }\n"
     "notebook > header > tabs > tab:checked { color: #E6EDF3; border-bottom: 2px solid #3FB950; }\n"
     "notebook > stack { background: transparent; }\n"
+    /* Themes (notably light Adwaita, which GTK falls back to when running
+     * as root without access to the user's color-scheme preference) paint
+     * buttons with background-image/box-shadow on top of background-color.
+     * Clear those so the dark palette below always applies. */
+    "button, dropdown > button { background-image: none; box-shadow: none; text-shadow: none; }\n"
     "dropdown { background-color: #161B22; color: #E6EDF3; font-size: 0.9em; }\n"
-    "dropdown > button { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; }\n"
+    "dropdown > button { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; }\n"
+    "dropdown > button:hover, dropdown > button:checked { background-color: #21262D; }\n"
+    "dropdown arrow { color: #8B949E; }\n"
+    "popover > contents { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; box-shadow: none; }\n"
+    "popover > arrow { background-color: #161B22; border-color: #30363D; }\n"
+    "popover listview, popover list { background: transparent; color: #E6EDF3; }\n"
+    "popover row { background: transparent; color: #E6EDF3; }\n"
+    "popover row:hover, popover row:selected { background-color: #30363D; }\n"
     "scrolledwindow { background: transparent; }\n"
     "button { background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; padding: 4px 12px; font-size: 0.85em; }\n"
     "button:hover { background-color: #30363D; }\n"
+    "button:active, button:checked { background-color: #30363D; }\n"
     "button:disabled { opacity: 0.4; }\n";
 
 static void load_css(void)
@@ -44,6 +57,24 @@ static void load_css(void)
         GTK_STYLE_PROVIDER(provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(provider);
+}
+
+/* The UI is a fixed dark design. Ask GTK for the dark theme variant so
+ * stock widgets (popovers, text views, scrollbars) match it, even when
+ * running as root where the desktop's color-scheme preference is unreadable. */
+static void prefer_dark_theme(void)
+{
+    GtkSettings *settings = gtk_settings_get_default();
+    if (!settings) return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(settings);
+    GParamSpec *ps = g_object_class_find_property(klass, "gtk-interface-color-scheme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE)) {
+        g_object_set(settings, "gtk-interface-color-scheme", 2 /* GTK_INTERFACE_COLOR_SCHEME_DARK */, NULL);
+        return;
+    }
+    ps = g_object_class_find_property(klass, "gtk-application-prefer-dark-theme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE))
+        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, NULL);
 }
 
 /* ── HiDPI fix for running elevated via pkexec ──────────────────────────
@@ -853,6 +884,7 @@ static void on_activate(GtkApplication *app, gpointer user_data)
 
     /* Undo the font-DPI doubling that occurs when elevated on Wayland */
     fix_elevated_wayland_dpi();
+    prefer_dark_theme();
 
     /* Window */
     w->window = gtk_application_window_new(app);
