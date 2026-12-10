@@ -24,4 +24,5 @@ deb-build/
 # .NET (legacy)
 publish/
 bin/
-obj/*.d
+obj/
+*.d
