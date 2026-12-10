@@ -2,26 +2,48 @@
 pkgbase=tuxtimings
 pkgname=('tuxtimings' 'tuxtimings-dkms')
 pkgver=1.0.5
-pkgrel=8
+pkgrel=9
 pkgdesc="AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)"
 arch=('x86_64')
 url="https://github.com/Death4two/TuxTimings"
 license=('GPL3')
-makedepends=('gcc' 'pkgconf')
-source=("$pkgbase-$pkgver.tar.gz::https://github.com/Death4two/TuxTimings/archive/refs/heads/main.tar.gz")
-sha256sums=('SKIP')
+makedepends=('gcc' 'pkgconf' 'gtk4' 'gmp')
+# Build from the local checkout this PKGBUILD lives in ($startdir = repo root)
+# rather than downloading the moving `main` tarball: with sha256sums=SKIP and a
+# fixed "$pkgbase-$pkgver.tar.gz" filename, makepkg silently reused a stale
+# cached tarball. prepare() copies the tree into "$srcdir/TuxTimings-main" so
+# the paths used below are unchanged.
+source=()
+sha256sums=()
+
+# Portable baseline for distributed binaries (every Ryzen supports AVX2 and
+# clflushopt; AVX-512 paths are selected at runtime).
+_archflags='-march=x86-64-v3 -mclflushopt'
+
+prepare() {
+    local dest="$srcdir/TuxTimings-main" f
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    for f in "$startdir"/*; do
+        [ "$f" = "$srcdir" ] && continue
+        case "${f##*/}" in
+            .git|pkg|src|*.pkg.tar*) continue ;;
+        esac
+        cp -a "$f" "$dest/"
+    done
+}
 
 build() {
     cd "$srcdir/TuxTimings-main/Linux"
     # Run clean and build in separate make invocations to avoid
     # parallel builds (`MAKEFLAGS=-j…`) deleting objects while linking.
     make clean
-    make all
+    make ARCHFLAGS="$_archflags" all
 }
 
 package_tuxtimings() {
     pkgdesc="AMD Ryzen DRAM timings and CPU telemetry viewer (GTK4)"
-    depends=('gtk4')
+    depends=('gtk4' 'gmp' 'polkit')
     optdepends=(
         'tuxtimings-dkms: kernel modules for accurate benchmarking and memory voltages'
         'ryzen_smu-dkms-git: kernel module for reading AMD SMN/PM tables'
@@ -76,22 +98,26 @@ if [ "$(id -u)" -eq 0 ]; then
     exec /opt/TuxTimings/bin/tuxtimings "$@"
 fi
 
-ENV_ARGS=""
+# HOME / XDG_CONFIG_HOME are deliberately not forwarded: the root process
+# would otherwise write root-owned cache files into the user's home.
+ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME HOME; do
-    eval VAL=\$$VAR
-    [ -n "$VAL" ] && ENV_ARGS="$ENV_ARGS --env-$VAR=$VAL"
+           DBUS_SESSION_BUS_ADDRESS; do
+    [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
-[ -n "$WAYLAND_DISPLAY" ] && ENV_ARGS="$ENV_ARGS --env-GDK_BACKEND=wayland"
+[ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")
 
-exec pkexec /opt/TuxTimings/bin/tuxtimings $ENV_ARGS "$@"
+exec pkexec /opt/TuxTimings/bin/tuxtimings "${ARGS[@]}" "$@"
 LAUNCHER
 }
 
 package_tuxtimings-dkms() {
     pkgdesc="DKMS kernel modules for TuxTimings (aod-voltages, tuxbench)"
-    depends=('dkms' 'linux-headers')
-    optdepends=('clang: required if your kernel was built with Clang (CachyOS, etc)')
+    depends=('dkms')
+    optdepends=(
+        'linux-headers: headers for your kernel (or linux-lts-headers, linux-zen-headers, etc)'
+        'clang: required if your kernel was built with Clang (CachyOS, etc)'
+    )
     install=tuxtimings-dkms.install
 
     cd "$srcdir/TuxTimings-main/Linux"
@@ -108,8 +134,8 @@ package_tuxtimings-dkms() {
     local tb_ver
     tb_ver=$(grep '^PACKAGE_VERSION=' src/tuxbench/dkms.conf | cut -d= -f2 | tr -d '"')
     install -dm755 "$pkgdir/usr/src/tuxbench-$tb_ver"
-    install -Dm644 src/tuxbench/tuxbench.c   "$pkgdir/usr/src/tuxbench-$tb_ver/tuxbench.c"
-    install -Dm644 src/tuxbench/tuxbench.h   "$pkgdir/usr/src/tuxbench-$tb_ver/tuxbench.h"
-    install -Dm644 src/tuxbench/Makefile     "$pkgdir/usr/src/tuxbench-$tb_ver/Makefile"
-    install -Dm644 src/tuxbench/dkms.conf    "$pkgdir/usr/src/tuxbench-$tb_ver/dkms.conf"
+    local f
+    for f in tb_main.c tb_avx2.c tb_avx2.h tuxbench.h Makefile dkms.conf; do
+        install -Dm644 "src/tuxbench/$f" "$pkgdir/usr/src/tuxbench-$tb_ver/$f"
+    done
 }
