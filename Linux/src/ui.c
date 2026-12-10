@@ -456,8 +456,10 @@ static void refresh_ui(app_widgets_t *w)
     set_label_fmt(w->lbl_fclk, "%.0f MHz", m->fclk_mhz);
     set_label_fmt(w->lbl_uclk, "%.0f MHz", m->uclk_mhz);
     set_label_fmt(w->lbl_bclk, "%.1f MHz", m->bclk_mhz);
-    set_label_text(w->lbl_gdm, d->gdm_enabled ? "True" : "False");
-    set_label_text(w->lbl_powerdown, d->power_down_enabled ? "True" : "False");
+    /* dram.c leaves cmd2t empty when timings could not be read */
+    int have_dram = d->cmd2t[0] != '\0';
+    set_label_text(w->lbl_gdm, !have_dram ? "—" : d->gdm_enabled ? "True" : "False");
+    set_label_text(w->lbl_powerdown, !have_dram ? "—" : d->power_down_enabled ? "True" : "False");
 
     /* SPD temp */
     if (mi >= 0 && mi < m->spd_temps_count)
@@ -612,7 +614,8 @@ static void refresh_ui(app_widgets_t *w)
 /* Timer callback */
 static gboolean on_refresh(gpointer user_data)
 {
-    setlocale(LC_NUMERIC, "C");
+    /* LC_NUMERIC is set once in on_activate(); calling setlocale() here
+     * every tick would race with benchmark worker threads. */
     app_widgets_t *w = (app_widgets_t *)user_data;
     refresh_ui(w);
     return G_SOURCE_CONTINUE;
@@ -697,7 +700,11 @@ static void on_bench_run(GtkButton *btn, gpointer user_data)
     set_label_text(w->lbl_bench_status, "Running…");
 
     bench_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_bench_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        return;
+    }
     job->w = w;
     memset(&job->results, 0, sizeof(job->results));
     g_thread_unref(g_thread_new("bench", bench_thread, job));
@@ -749,7 +756,12 @@ static void on_pi_run(GtkButton *btn, gpointer user_data)
     if (sel >= G_N_ELEMENTS(digit_counts)) sel = 0;
 
     pi_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_pi_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        gtk_widget_set_sensitive(w->combo_pi_digits, TRUE);
+        return;
+    }
     job->w        = w;
     job->n_digits = digit_counts[sel];
     memset(&job->results, 0, sizeof(job->results));
@@ -870,10 +882,28 @@ static void on_module_changed(GtkDropDown *dropdown, GParamSpec *pspec, gpointer
 
 static app_widgets_t s_widgets;
 
+static guint s_refresh_id = 0;
+
+static void on_window_destroy(GtkWidget *win, gpointer user_data)
+{
+    (void)win; (void)user_data;
+    if (s_refresh_id) {
+        g_source_remove(s_refresh_id);
+        s_refresh_id = 0;
+    }
+}
+
 static void on_activate(GtkApplication *app, gpointer user_data)
 {
     (void)user_data;
     app_widgets_t *w = &s_widgets;
+
+    /* A second activation (e.g. launching again while running) must not
+     * wipe the live widget state or add a second refresh timer. */
+    if (w->window) {
+        gtk_window_present(GTK_WINDOW(w->window));
+        return;
+    }
     memset(w, 0, sizeof(*w));
     w->selected_module = 0;
 
@@ -958,7 +988,8 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     refresh_ui(w);
 
     /* 1-second refresh timer */
-    g_timeout_add(1000, on_refresh, w);
+    g_signal_connect(w->window, "destroy", G_CALLBACK(on_window_destroy), NULL);
+    s_refresh_id = g_timeout_add(1000, on_refresh, w);
 
     gtk_window_present(GTK_WINDOW(w->window));
 }

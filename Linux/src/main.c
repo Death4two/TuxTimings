@@ -9,9 +9,8 @@
 
 static void on_signal(int sig)
 {
-    (void)sig;
-    backend_cleanup();
-    _exit(0);
+    backend_cleanup();          /* async-signal-safe: fork/execl/waitpid */
+    _exit(128 + sig);
 }
 
 /* ── Restore environment variables from --env-VAR=VALUE args ────────── */
@@ -21,9 +20,12 @@ static void on_signal(int sig)
  * unprivileged caller inject code into the root process. */
 static const char *const ENV_ALLOWLIST[] = {
     "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
-    "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "HOME", "GDK_BACKEND",
+    "DBUS_SESSION_BUS_ADDRESS", "GDK_BACKEND",
     NULL
 };
+/* HOME and XDG_CONFIG_HOME are deliberately NOT forwarded: with them the
+ * root process writes root-owned caches (GL shader cache, fontconfig, GTK
+ * state) into the user's home, which the user then cannot update. */
 
 static int env_name_allowed(const char *name)
 {
@@ -76,7 +78,7 @@ static void elevate_if_necessary(int argc, char **argv)
     /* Build argv for pkexec: pkexec <self> --env-VAR=VALUE ... [original args] */
     const char *env_vars[] = {
         "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
-        "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "HOME", NULL
+        "DBUS_SESSION_BUS_ADDRESS", NULL
     };
 
     /* Count env args */
@@ -141,8 +143,14 @@ static void elevate_if_necessary(int argc, char **argv)
 
 int main(int argc, char *argv[])
 {
-    signal(SIGTERM, on_signal);
-    signal(SIGINT,  on_signal);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT,  &sa, NULL);
+    sigaction(SIGHUP,  &sa, NULL);
+    sigaction(SIGQUIT, &sa, NULL);
 
     restore_env(&argc, &argv);
     elevate_if_necessary(argc, argv);

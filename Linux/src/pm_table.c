@@ -1,4 +1,5 @@
 #include "pm_table.h"
+#include <stdbool.h>
 #include <string.h>
 #include <math.h>
 
@@ -17,20 +18,10 @@ typedef struct {
     int vid_idx, ppt_idx, socket_power_idx;
     int core_voltage_start, core_temp_start, core_clock_start;
     int max_cores;
+    /* Tctl / CPU temperature index; -1 = unknown (generic fallback is used,
+     * skipping any index this map already assigns to another metric). */
+    int cpu_temp_idx;
 } pm_family_map_t;
-
-/* Granite Ridge (default/fallback) */
-static const pm_family_map_t GRANITE_RIDGE = {
-    .named = {
-        {11, F_IOD_HOTSPOT}, {58, F_VDD_MISC}, {71, F_FCLK}, {75, F_UCLK},
-        {79, F_MCLK}, {83, F_VSOC}, {259, F_VDDG_IOD}, {261, F_VDDG_CCD},
-        {269, F_VDDP}, {271, F_VCORE}
-    },
-    .named_count = 10,
-    .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 29,
-    .core_voltage_start = 309, .core_temp_start = 317, .core_clock_start = 325,
-    .max_cores = 8
-};
 
 /* Vermeer 0x380804 (5900X/5950X 16-core, older BIOS) */
 static const pm_family_map_t VERMEER_380804 = {
@@ -42,7 +33,8 @@ static const pm_family_map_t VERMEER_380804 = {
     .named_count = 9,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 185, .core_temp_start = 201, .core_clock_start = -1,
-    .max_cores = 16
+    .max_cores = 16,
+    .cpu_temp_idx = 5
 };
 
 /* Vermeer 0x380805 (5950X 16-core, newer BIOS) */
@@ -55,7 +47,8 @@ static const pm_family_map_t VERMEER_380805 = {
     .named_count = 9,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 188, .core_temp_start = 204, .core_clock_start = -1,
-    .max_cores = 16
+    .max_cores = 16,
+    .cpu_temp_idx = 5
 };
 
 /* Vermeer 0x380904 (5600X 6-core, older BIOS) */
@@ -68,7 +61,8 @@ static const pm_family_map_t VERMEER_380904 = {
     .named_count = 9,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 177, .core_temp_start = 183, .core_clock_start = -1,
-    .max_cores = 6
+    .max_cores = 6,
+    .cpu_temp_idx = 5
 };
 
 /* Vermeer 0x380905 (5600X 6-core, newer BIOS) */
@@ -81,7 +75,8 @@ static const pm_family_map_t VERMEER_380905 = {
     .named_count = 9,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 180, .core_temp_start = 186, .core_clock_start = -1,
-    .max_cores = 6
+    .max_cores = 6,
+    .cpu_temp_idx = 5
 };
 
 /* Cezanne 0x400005 (5700G APU) */
@@ -93,7 +88,8 @@ static const pm_family_map_t CEZANNE_400005 = {
     .named_count = 7,
     .vid_idx = 28, .ppt_idx = 5, .socket_power_idx = 38,
     .core_voltage_start = 208, .core_temp_start = 216, .core_clock_start = -1,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = 17
 };
 
 /* Raphael 0x540104 (7800X3D 8-core, PM table 0x00540104) */
@@ -106,7 +102,8 @@ static const pm_family_map_t RAPHAEL_540104 = {
     .named_count = 9,
     .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 29,
     .core_voltage_start = 301, .core_temp_start = 309, .core_clock_start = 317,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = -1
 };
 
 /* Raphael 0x540004 (7950X/7900X 16-core, PM table 0x00540004) */
@@ -119,7 +116,8 @@ static const pm_family_map_t RAPHAEL_540004 = {
     .named_count = 10,
     .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 29,
     .core_voltage_start = 309, .core_temp_start = 325, .core_clock_start = 341,
-    .max_cores = 16
+    .max_cores = 16,
+    .cpu_temp_idx = -1
 };
 
 /* Matisse 0x240903 (3700X/3800X 8-core) */
@@ -131,7 +129,8 @@ static const pm_family_map_t MATISSE_240903 = {
     .named_count = 8,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 155, .core_temp_start = 163, .core_clock_start = -1,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = 5
 };
 
 /* Matisse 0x240803 (3950X 16-core) */
@@ -143,7 +142,8 @@ static const pm_family_map_t MATISSE_240803 = {
     .named_count = 8,
     .vid_idx = 10, .ppt_idx = 1, .socket_power_idx = 29,
     .core_voltage_start = 163, .core_temp_start = 179, .core_clock_start = -1,
-    .max_cores = 16
+    .max_cores = 16,
+    .cpu_temp_idx = 5
 };
 
 /* Renoir 0x370003 (4800U APU) */
@@ -155,7 +155,8 @@ static const pm_family_map_t RENOIR_370003 = {
     .named_count = 7,
     .vid_idx = 28, .ppt_idx = 5, .socket_power_idx = 38,
     .core_voltage_start = 200, .core_temp_start = 208, .core_clock_start = -1,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = 17
 };
 
 /* Renoir 0x370005 (Renoir v2 APU) */
@@ -167,7 +168,8 @@ static const pm_family_map_t RENOIR_370005 = {
     .named_count = 7,
     .vid_idx = 28, .ppt_idx = 5, .socket_power_idx = 38,
     .core_voltage_start = 207, .core_temp_start = 215, .core_clock_start = -1,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = 17
 };
 
 /* Granite Ridge 0x620205 (Ryzen 9000, e.g. 9950X) */
@@ -180,7 +182,8 @@ static const pm_family_map_t GRANITE_620205 = {
     .named_count = 10,
     .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 220,
     .core_voltage_start = 309, .core_temp_start = 333, .core_clock_start = 349,
-    .max_cores = 16
+    .max_cores = 16,
+    .cpu_temp_idx = -1
 };
 
 /* Granite Ridge 0x620105 (Ryzen 9000 X3D, e.g. 9850X3D) */
@@ -193,7 +196,8 @@ static const pm_family_map_t GRANITE_620105 = {
     .named_count = 10,
     .vid_idx = 275, .ppt_idx = 3, .socket_power_idx = 220,
     .core_voltage_start = 301, .core_temp_start = 317, .core_clock_start = 325,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = -1
 };
 
 /* Raven Ridge 0x1E0004 (2500U APU) */
@@ -205,7 +209,8 @@ static const pm_family_map_t RAVEN_1E0004 = {
     .named_count = 7,
     .vid_idx = 57, .ppt_idx = 5, .socket_power_idx = 38,
     .core_voltage_start = 104, .core_temp_start = 108, .core_clock_start = -1,
-    .max_cores = 4
+    .max_cores = 4,
+    .cpu_temp_idx = -1
 };
 
 /* Hawk Point 0x4C0009 (Ryzen 8700G, 8-core Phoenix APU) */
@@ -217,10 +222,42 @@ static const pm_family_map_t HAWK_POINT_4C0009 = {
     .named_count = 5,
     .vid_idx = 28, .ppt_idx = 3, .socket_power_idx = 38,
     .core_voltage_start = -1, .core_temp_start = -1, .core_clock_start = -1,
-    .max_cores = 8
+    .max_cores = 8,
+    .cpu_temp_idx = 17
 };
 
-static const pm_family_map_t *get_family_map(uint32_t version)
+/* Highest table index a map reads for per-core data, +1. */
+static int map_extent(const pm_family_map_t *m)
+{
+    int ext = 0;
+    int starts[3] = { m->core_voltage_start, m->core_temp_start, m->core_clock_start };
+    for (int i = 0; i < 3; i++)
+        if (starts[i] >= 0 && starts[i] + m->max_cores > ext)
+            ext = starts[i] + m->max_cores;
+    return ext;
+}
+
+/* Choose between a dual-CCD (16-core) and single-CCD (8/6-core) layout of the
+ * same family for an unrecognised table version. Prefer the layout matching
+ * the physical core count, but never one whose per-core ranges overrun the
+ * table actually read. */
+static const pm_family_map_t *pick_by_cores(const pm_family_map_t *big,
+                                            const pm_family_map_t *small,
+                                            int physical_cores, int count)
+{
+    const pm_family_map_t *pref, *alt;
+    if (physical_cores > small->max_cores || physical_cores <= 0) {
+        pref = big; alt = small;
+    } else {
+        pref = small; alt = big;
+    }
+    if (map_extent(pref) <= count) return pref;
+    if (map_extent(alt) <= count) return alt;
+    return small;
+}
+
+static const pm_family_map_t *get_family_map(uint32_t version, int physical_cores,
+                                             int count)
 {
     switch (version) {
     case 0x620205: return &GRANITE_620205;
@@ -238,7 +275,29 @@ static const pm_family_map_t *get_family_map(uint32_t version)
     case 0x370005: return &RENOIR_370005;
     case 0x4C0009: return &HAWK_POINT_4C0009;
     case 0x1E0004: return &RAVEN_1E0004;
-    default:       return &GRANITE_RIDGE;
+    default:       break;
+    }
+
+    /* Unknown exact version: fall back to the closest map of the same
+     * family (version >> 16), then to Granite Ridge. */
+    uint32_t minor = version & 0xFF;
+    switch (version >> 16) {
+    case 0x62:
+        return pick_by_cores(&GRANITE_620205, &GRANITE_620105, physical_cores, count);
+    case 0x54:
+        return pick_by_cores(&RAPHAEL_540004, &RAPHAEL_540104, physical_cores, count);
+    case 0x38:
+        if (minor <= 0x04)
+            return pick_by_cores(&VERMEER_380804, &VERMEER_380904, physical_cores, count);
+        return pick_by_cores(&VERMEER_380805, &VERMEER_380905, physical_cores, count);
+    case 0x24:
+        return pick_by_cores(&MATISSE_240803, &MATISSE_240903, physical_cores, count);
+    case 0x40: return &CEZANNE_400005;
+    case 0x37: return minor <= 0x03 ? &RENOIR_370003 : &RENOIR_370005;
+    case 0x4C: return &HAWK_POINT_4C0009;
+    case 0x1E: return &RAVEN_1E0004;
+    default:
+        return pick_by_cores(&GRANITE_620205, &GRANITE_620105, physical_cores, count);
     }
 }
 
@@ -272,10 +331,29 @@ static void apply_named(const pm_family_map_t *map, const float *t, int count, s
     }
 }
 
-static float try_plausible_temp(const float *t, int count)
+static bool index_used_by_map(const pm_family_map_t *map, int idx)
 {
-    int candidates[] = {1, 448, 449};
-    for (int i = 0; i < 3; i++) {
+    if (idx == map->ppt_idx || idx == map->socket_power_idx || idx == map->vid_idx)
+        return true;
+    for (int i = 0; i < map->named_count; i++)
+        if (map->named[i].index == idx)
+            return true;
+    return false;
+}
+
+static float try_plausible_temp(const pm_family_map_t *map, const float *t, int count)
+{
+    if (map->cpu_temp_idx >= 0) {
+        float v = safe_get(t, count, map->cpu_temp_idx);
+        return (v >= 1.0f && v <= 150.0f) ? v : 0.0f;
+    }
+
+    /* Unknown temperature index: probe generic candidates, but never one the
+     * map already assigns to power/voltage/clock (e.g. PPT at index 1). */
+    static const int candidates[] = {1, 448, 449};
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        if (index_used_by_map(map, candidates[i]))
+            continue;
         float v = safe_get(t, count, candidates[i]);
         if (v >= 1.0f && v <= 150.0f) return v;
     }
@@ -304,7 +382,7 @@ void pm_table_read(uint32_t version, const float *table, int count,
     if (!table || count < 4) return;
 
     /* All families use the version-based map for named entries */
-    const pm_family_map_t *map = get_family_map(version);
+    const pm_family_map_t *map = get_family_map(version, physical_cores, count);
     apply_named(map, table, count, out);
 
     /* Per-core temps and voltages — clamp to physical core count. */
@@ -358,7 +436,7 @@ void pm_table_read(uint32_t version, const float *table, int count,
     float sp = safe_get(table, count, map->socket_power_idx);
     if (sp >= 0.5f && sp <= 400.0f) out->package_power_w = sp;
 
-    out->cpu_temp_c = try_plausible_temp(table, count);
+    out->cpu_temp_c = try_plausible_temp(map, table, count);
 
     /* Per-core clocks from family map (if available) */
     if (map->core_clock_start >= 0 && map->core_clock_start + nc <= count) {
