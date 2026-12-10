@@ -27,13 +27,18 @@ prepare() {
     for f in "$startdir"/*; do
         [ "$f" = "$srcdir" ] && continue
         case "${f##*/}" in
-            .git|pkg|src|*.pkg.tar*) continue ;;
+            .git|pkg|src|deb-build|*.pkg.tar*|*.deb) continue ;;
         esac
         cp -a "$f" "$dest/"
     done
 }
 
 build() {
+    if [ ! -d "$srcdir/TuxTimings-main/Linux" ]; then
+        echo "ERROR: Linux/ not found. This PKGBUILD builds the local checkout:" >&2
+        echo "       run makepkg from the TuxTimings repository root (prepare() must run)." >&2
+        return 1
+    fi
     cd "$srcdir/TuxTimings-main/Linux"
     # Run clean and build in separate make invocations to avoid
     # parallel builds (`MAKEFLAGS=-j…`) deleting objects while linking.

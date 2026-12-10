@@ -2,7 +2,7 @@
 # Compatible with both dkms 2.x ("name, ver,") and dkms 3.x ("name/ver:")
 _dkms_vers() {
     dkms status "$1" 2>/dev/null \
-        | grep -oP "(?<=$1[/, ])[0-9][0-9.]*" | sort -u
+        | grep -oP "(?<=$1/|$1, )[0-9][0-9.]*" | sort -u
 }
 
 # Unregister every DKMS version of our modules. Must run before the sources

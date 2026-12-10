@@ -30,7 +30,7 @@ fi
 # Compatible with both dkms 2.x ("name, ver,") and dkms 3.x ("name/ver:")
 _dkms_ver() {
     dkms status "$1" 2>/dev/null \
-        | grep -oP "(?<=$1[/, ])[0-9][0-9.]*" | head -1
+        | grep -oP "(?<=$1/|$1, )[0-9][0-9.]*" | head -1
 }
 
 # ── Uninstall ─────────────────────────────────────────────────────────
@@ -360,7 +360,7 @@ install_aod_voltages() {
     rmmod aod_voltages 2>/dev/null || true
     # Matches both dkms 2.x ("name, ver,") and dkms 3.x ("name/ver:") output
     for old_ver in $(dkms status aod-voltages 2>/dev/null \
-                     | grep -oP "(?<=aod-voltages[/, ])[0-9][0-9.]*" | sort -u); do
+                     | grep -oP "(?<=aod-voltages/|aod-voltages, )[0-9][0-9.]*" | sort -u); do
         [ "$old_ver" = "$AOD_VER" ] && continue
         dkms remove aod-voltages/"$old_ver" --all 2>/dev/null || true
         rm -rf "/usr/src/aod-voltages-$old_ver"
@@ -409,7 +409,7 @@ install_tuxbench() {
 
     # Remove all versions except the current one so fresh source is always built
     rmmod tuxbench 2>/dev/null || true
-    dkms status tuxbench 2>/dev/null | grep -oP "(?<=tuxbench[/, ])[0-9][0-9.]*" | sort -u | while read -r old_ver; do
+    dkms status tuxbench 2>/dev/null | grep -oP "(?<=tuxbench/|tuxbench, )[0-9][0-9.]*" | sort -u | while read -r old_ver; do
         [ "$old_ver" = "$TB_VER" ] && continue
         dkms remove tuxbench/"$old_ver" --all 2>/dev/null || true
         rm -rf "/usr/src/tuxbench-$old_ver"
