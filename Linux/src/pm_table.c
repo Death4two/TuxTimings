@@ -391,38 +391,58 @@ void pm_table_read(uint32_t version, const float *table, int count,
         nc = physical_cores;
     if (nc > MAX_CORES) nc = MAX_CORES;
 
-    if (map->core_temp_start >= 0 && map->core_temp_start + nc <= count) {
-        out->core_temps_count = nc;
-        for (int i = 0; i < nc; i++)
-            out->core_temps_c[i] = table[map->core_temp_start + i];
-    }
-    if (map->core_voltage_start >= 0 && map->core_voltage_start + nc <= count) {
-        /* Some SKUs (e.g. 7900X, 6-of-8 cores per CCD) leave fused-off core
-         * slots permanently at 0 V, so slots must be compacted. But a core in
-         * a deep C-state can also momentarily read 0 V; dropping it would
-         * shift every later core onto the wrong label. Remember which slots
-         * have ever reported a voltage and keep those positions stable,
-         * showing 0 for a currently-idle core. */
+    /*
+     * Which PM-table core slots belong to real cores.
+     *
+     * Some SKUs (e.g. 7900X/9900X: 6 of 8 cores per CCD) leave fused-off
+     * core slots in the 8/16-slot per-core arrays permanently at 0 V, so the
+     * per-core arrays must be compacted to the slots of existing cores, and
+     * temperatures/voltages/clocks must all use the SAME slots or they end
+     * up on different labels. A core in a deep C-state can also momentarily
+     * read 0 V, so a slot is considered present once it has ever reported a
+     * voltage; positions then stay stable. Without voltage data, fall back
+     * to the first nc slots.
+     */
+    int slot_of[MAX_CORES];
+    int nslots = 0;
+    {
         static uint32_t seen_mask = 0;
         static uint32_t seen_version = 0;
         if (version != seen_version) { seen_mask = 0; seen_version = version; }
 
         int slots = map->max_cores;
         if (slots > 32) slots = 32;
-        for (int i = 0; i < slots && map->core_voltage_start + i < count; i++)
-            if (table[map->core_voltage_start + i] != 0.0f)
-                seen_mask |= 1u << i;
-
-        int out_idx = 0;
-        for (int i = 0; i < slots && out_idx < nc; i++) {
-            if (map->core_voltage_start + i >= count) break;
-            if (!(seen_mask & (1u << i))) continue;
-            out->core_voltages[out_idx++] = table[map->core_voltage_start + i];
+        if (map->core_voltage_start >= 0) {
+            for (int i = 0; i < slots && map->core_voltage_start + i < count; i++)
+                if (table[map->core_voltage_start + i] != 0.0f)
+                    seen_mask |= 1u << i;
         }
-        for (int i = out_idx; i < nc; i++)
-            out->core_voltages[i] = 0.0f;
-        out->core_voltages_count = out_idx;
+        if (seen_mask) {
+            for (int i = 0; i < slots && nslots < nc; i++)
+                if (seen_mask & (1u << i))
+                    slot_of[nslots++] = i;
+        } else {
+            for (int i = 0; i < nc; i++)
+                slot_of[nslots++] = i;
+        }
     }
+
+    /* Copy one per-core array using the shared slot list. Returns count,
+     * or 0 if the family has no such array / the table is too short. */
+    #define READ_PER_CORE(start, dst) ({                                  \
+        int _n = 0;                                                       \
+        if ((start) >= 0) {                                               \
+            for (int _i = 0; _i < nslots; _i++) {                         \
+                int _idx = (start) + slot_of[_i];                         \
+                if (_idx >= count) { _n = 0; break; }                     \
+                (dst)[_i] = table[_idx];                                  \
+                _n++;                                                     \
+            }                                                             \
+        }                                                                 \
+        _n; })
+
+    out->core_temps_count    = READ_PER_CORE(map->core_temp_start,    out->core_temps_c);
+    out->core_voltages_count = READ_PER_CORE(map->core_voltage_start, out->core_voltages);
 
     /* VID — always read directly from vid_idx (never in named arrays) */
     float vid_v = safe_get(table, count, map->vid_idx);
@@ -439,11 +459,8 @@ void pm_table_read(uint32_t version, const float *table, int count,
     out->cpu_temp_c = try_plausible_temp(map, table, count);
 
     /* Per-core clocks from family map (if available) */
-    if (map->core_clock_start >= 0 && map->core_clock_start + nc <= count) {
-        out->core_clocks_count = nc;
-        for (int i = 0; i < nc; i++)
-            out->core_clocks_ghz[i] = table[map->core_clock_start + i];
-    }
+    out->core_clocks_count = READ_PER_CORE(map->core_clock_start, out->core_clocks_ghz);
+    #undef READ_PER_CORE
 
     /* Derive aggregate core_clock_mhz from per-core clocks */
     compute_core_clock_from_clocks(out);

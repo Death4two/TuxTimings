@@ -448,7 +448,7 @@ static void read_total_memory(char *buf, size_t sz)
 static mem_type_t mem_type_for_codename(int idx)
 {
     switch (idx) {
-    case 23: return MEM_DDR5;
+    case 20: case 23: return MEM_DDR5;   /* Raphael, Granite Ridge (AM5) */
     case 4: case 9: case 10: case 12: case 18: case 19:
         return MEM_DDR4;
     default: return MEM_UNKNOWN;
