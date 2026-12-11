@@ -482,9 +482,9 @@ static int find_umc_offset(uint32_t *offset)
         /* ZenStates-Core: only use a channel with a DIMM present
          * (bit 0 of 0x50000 / 0x50008 = chip-select base enabled) */
         uint32_t cs0 = 0, cs1 = 0;
-        read_smn_ok(off | 0x50000, &cs0);
-        read_smn_ok(off | 0x50008, &cs1);
-        if (!bit_slice(cs0, 0, 0) && !bit_slice(cs1, 0, 0))
+        bool present0 = read_smn_ok(off | 0x50000, &cs0) && cs0 != UINT32_MAX && (cs0 & 1u);
+        bool present1 = read_smn_ok(off | 0x50008, &cs1) && cs1 != UINT32_MAX && (cs1 & 1u);
+        if (!present0 && !present1)
             continue;
         *offset = off;
         return 1;
