@@ -103,8 +103,7 @@ static const pm_field_t *find_field(const pm_layout_t *L, uint16_t m)
 {
     for (size_t i = 0; i < L->field_count; i++)
         if (L->fields[i].metric == m &&
-            L->fields[i].confidence != PM_CANDIDATE &&
-            L->fields[i].confidence != PM_CONFLICTED)
+            (L->fields[i].confidence == PM_CONFIRMED || L->fields[i].confidence == PM_SOURCE_DOCUMENTED))
             return &L->fields[i];
     return NULL;
 }
@@ -127,9 +126,9 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
     const pm_field_t *f_c = find_field(L, PM_M_CORE_CLK);
 
     for (int s = 0; s < slots; s++) {
-        float p = f_p ? slot_lane(t, count, f_p->index + s * f_p->stride) : NANV;
-        float v = f_v ? slot_lane(t, count, f_v->index + s * f_v->stride) : NANV;
-        float c = f_c ? slot_lane(t, count, f_c->index + s * f_c->stride) : NANV;
+        float p = f_p && s < f_p->count ? slot_lane(t, count, f_p->index + s * f_p->stride) : NANV;
+        float v = f_v && s < f_v->count ? slot_lane(t, count, f_v->index + s * f_v->stride) : NANV;
+        float c = f_c && s < f_c->count ? slot_lane(t, count, f_c->index + s * f_c->stride) : NANV;
 
         int present;
         if (L->version == 0x380905) {
@@ -158,10 +157,8 @@ static bool build_core_map(const pm_layout_t *L, const float *t, int count,
             cm->linux_core[s] = -1;
         }
     }
-    if (L->version == 0x380905 && (physical_cores <= 0 || cm->cores != physical_cores))
+    if (physical_cores <= 0 || cm->cores != physical_cores)
         return false;
-    if (physical_cores > 0 && cm->cores > physical_cores)
-        cm->cores = physical_cores;
     /* No liveness signal at all (e.g. truncated table → all-NaN lanes):
      * refuse per-core rather than inventing present cores. */
     if (!any_live) return false;
@@ -233,14 +230,14 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
     for (size_t i = 0; i < L->field_count && !core_map_built; i++) {
         const pm_field_t *f = &L->fields[i];
         if (f->count > 1 &&
-            f->confidence != PM_CANDIDATE && f->confidence != PM_CONFLICTED)
+            (f->confidence == PM_CONFIRMED || f->confidence == PM_SOURCE_DOCUMENTED))
             core_map_built = build_core_map(L, table, count, physical_cores, &cm);
     }
     if (!core_map_built) {
         for (size_t i = 0; i < L->field_count; i++) {
             const pm_field_t *f = &L->fields[i];
             if (f->count > 1 &&
-                f->confidence != PM_CANDIDATE && f->confidence != PM_CONFLICTED) {
+                (f->confidence == PM_CONFIRMED || f->confidence == PM_SOURCE_DOCUMENTED)) {
                 if (core_refused) *core_refused = 1;
                 break;
             }
@@ -251,7 +248,7 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
         const pm_field_t *f = &L->fields[i];
 
         /* Unverified fields are handled by the separate display-only path. */
-        if (f->confidence == PM_CANDIDATE || f->confidence == PM_CONFLICTED)
+        if (f->confidence != PM_CONFIRMED && f->confidence != PM_SOURCE_DOCUMENTED)
             continue;
 
         if (f->count == 1) {
@@ -282,9 +279,9 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
         case PM_M_CORE_VOLTAGE: dst = out->core_voltages;   dst_count = &out->core_voltages_count; break;
         case PM_M_CORE_TEMP:    dst = out->core_temps_c;    dst_count = &out->core_temps_count; break;
         case PM_M_CORE_CLK:     dst = out->core_clocks_ghz; dst_count = &out->core_clocks_count; break;
-        case PM_M_CORE_C0:      dst = out->core_c0_pct;     dst_count = &out->core_res_count; break;
-        case PM_M_CORE_CC1:     dst = out->core_cc1_pct;    dst_count = &out->core_res_count; break;
-        case PM_M_CORE_CC6:     dst = out->core_cc6_pct;    dst_count = &out->core_res_count; break;
+        case PM_M_CORE_C0:      dst = out->core_c0_pct;     dst_count = &out->core_c0_count; break;
+        case PM_M_CORE_CC1:     dst = out->core_cc1_pct;    dst_count = &out->core_cc1_count; break;
+        case PM_M_CORE_CC6:     dst = out->core_cc6_pct;    dst_count = &out->core_cc6_count; break;
         default: continue; /* array metric not surfaced (EFF_CLK: debug) */
         }
 
@@ -296,8 +293,11 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
             if (core < 0 || core >= MAX_CORES) continue;
             if (physical_cores > 0 && core >= physical_cores) continue;
             float v = slot_lane(table, count, f->index + s * f->stride) * f->scale;
-            if (!cm.present[s] || !lane_ok(f->metric, v))
-                v = 0.0f;             /* absent/invalid → 0, UI renders N/A */
+            if (!cm.present[s] || !lane_ok(f->metric, v)) {
+                /* A missing residency lane is not zero percent. */
+                v = (f->metric == PM_M_CORE_C0 || f->metric == PM_M_CORE_CC1 ||
+                     f->metric == PM_M_CORE_CC6) ? NANV : 0.0f;
+            }
             dst[core] = v;
             if (core + 1 > filled) filled = core + 1;
         }
@@ -305,6 +305,10 @@ const pm_layout_t *pm_table_decode(uint32_t version, const float *table, int cou
         if (*dst_count < filled) *dst_count = filled;
     }
 
+    /* Compatibility extent, not evidence that every residency block exists. */
+    out->core_res_count = out->core_c0_count;
+    if (out->core_cc1_count > out->core_res_count) out->core_res_count = out->core_cc1_count;
+    if (out->core_cc6_count > out->core_res_count) out->core_res_count = out->core_cc6_count;
     compute_core_clock_from_clocks(out);
     return L;
 }
@@ -326,8 +330,9 @@ void pm_table_read_unverified(uint32_t version, const float *table, int count,
     for (size_t i = 0; i < L->field_count; i++) {
         const pm_field_t *f = &L->fields[i];
         if (f->index >= (uint32_t)count ||
-            (f->confidence != PM_CANDIDATE && f->confidence != PM_CONFLICTED))
+            f->confidence != PM_CANDIDATE)
             continue;
+        if (find_field(L, f->metric)) continue;
         if (f->count > 1) {
             /* Legacy Vermeer and Matisse arrays have unresolved slot topology.
              * Preserve raw lane order, never label these as Linux cores. */
@@ -354,15 +359,41 @@ void pm_table_read_unverified(uint32_t version, const float *table, int count,
             }
             continue;
         }
-        /* 0x540104 PPT is confirmed, not a legacy fallback. */
-        if (version == 0x540104 && f->metric == PM_M_PPT_CURRENT) continue;
-        /* Prefer the original TuxTimings mapping where alternatives exist. */
-        if (f->metric == PM_M_VDDP && version == 0x540104 && f->index != 269)
+        /* Legacy compatibility is limited to versions present before this PR.
+         * Known misidentifications remain in the debug registry only. */
+        switch (version) {
+        case 0x380804:
+        case 0x380805:
+        case 0x380904:
+        case 0x380905:
+        case 0x400005:
+        case 0x540104:
+        case 0x540004:
+        case 0x240903:
+        case 0x240803:
+        case 0x370003:
+        case 0x370005:
+        case 0x620205:
+        case 0x620105:
+        case 0x1E0004:
+        case 0x4C0009:
+            break;
+        default: continue;
+        }
+        if (version == 0x540104 && (f->metric == PM_M_PPT_CURRENT ||
+                                    f->metric == PM_M_VDDP)) continue;
+        if ((version == 0x380804 || version == 0x380805 ||
+             version == 0x380904 || version == 0x380905) &&
+            (f->metric == PM_M_PPT_CURRENT || f->metric == PM_M_IOD_HOTSPOT))
             continue;
+        if ((version == 0x240803 || version == 0x240903) &&
+            f->metric == PM_M_IOD_HOTSPOT) continue;
+        if (version == 0x620105 && f->metric == PM_M_VDDP) continue;
         switch (f->metric) {
         case PM_M_PPT_CURRENT: case PM_M_VID_AGG: case PM_M_VSOC:
         case PM_M_VDDP: case PM_M_UCLK: case PM_M_MCLK: case PM_M_IOD_HOTSPOT:
-        case PM_M_VCORE: case PM_M_VDDG_IOD: case PM_M_VDDG_CCD: {
+        case PM_M_VCORE: case PM_M_VDDG_IOD: case PM_M_VDDG_CCD:
+        case PM_M_SOCKET_POWER: case PM_M_VDD_MISC: {
             float v = table[f->index] * f->scale;
             if (scalar_ok(f->metric, v)) apply_scalar(out, f->metric, v);
             break;
@@ -382,8 +413,7 @@ static void fmt_scalar(pm_out_fn out, void *ctx, const pm_field_t *f,
         float v = t[f->index] * f->scale;
         /* candidate/conflicted rows show any finite value: the point of the
          * debug table is the raw evidence, labelled as unproven */
-        bool show = (f->confidence == PM_CANDIDATE ||
-                     f->confidence == PM_CONFLICTED)
+        bool show = (f->confidence != PM_CONFIRMED && f->confidence != PM_SOURCE_DOCUMENTED)
                         ? isfinite(v) : scalar_ok(f->metric, v);
         if (show)
             snprintf(val, sizeof(val), "%.3f %s", (double)v,
@@ -439,6 +469,8 @@ void pm_debug_emit(pm_out_fn out, void *ctx, uint32_t version,
     out(ctx, "Layout: %s (%s)\n", L->name, L->family);
     out(ctx, "PM Table: 0x%08X\n", L->version);
     out(ctx, "Size: %u bytes expected\n", L->size_bytes);
+    if (count > 0 && (size_t)count * sizeof(float) != L->size_bytes)
+        out(ctx, "WARNING: actual table size %zu bytes differs; fields bounds-checked individually\n", (size_t)count * sizeof(float));
 
     int refused = 0;
     if (table && count > 0) {

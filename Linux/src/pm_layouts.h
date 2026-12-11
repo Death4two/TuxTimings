@@ -18,17 +18,19 @@
  *                         cross-sensor corroboration in a reference impl)
  *   PM_SOURCE_DOCUMENTED  published in a reference impl for exactly this
  *                         table version, not independently re-validated here
- *   PM_CANDIDATE          plausible correlation only; NEVER shown in the GUI,
- *                         debug output must label it as candidate
+ *   PM_CANDIDATE          plausible only; selected legacy fields may be
+ *                         displayed separately with an unverified marker
  *   PM_CONFLICTED         sources disagree on this field's meaning; NEVER
  *                         shown in the GUI, debug output must name the clash
+ *   PM_REJECTED           disproved mapping, diagnostic evidence only
  */
 
 typedef enum {
     PM_CONFIRMED,
     PM_SOURCE_DOCUMENTED,
     PM_CANDIDATE,
-    PM_CONFLICTED
+    PM_CONFLICTED,
+    PM_REJECTED
 } pm_confidence_t;
 
 typedef enum {

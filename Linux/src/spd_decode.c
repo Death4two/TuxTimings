@@ -362,6 +362,7 @@ static const jep106_t jep106[] = {
     { 1, 0x2D, "SK Hynix" },
     { 1, 0x4E, "Samsung" },
     { 1, 0x5A, "Winbond Electronic" },
+    { 2, 0x18, "Kingston Technology" }, /* JEP-106: SPD bytes 01 98 */
     { 5, 0x6F, "Team Group Inc." },
 };
 

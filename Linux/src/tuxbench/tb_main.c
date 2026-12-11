@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * tuxbench.c — kernel-mode memory latency and bandwidth benchmark
+ * tb_main.c (tuxbench) — kernel-mode memory latency and bandwidth benchmark
  *
  * Advantages over the userspace bench.c path:
  *
@@ -46,21 +46,25 @@
 #include <linux/completion.h>
 #include <linux/sort.h>
 #include <linux/topology.h>
+#include <linux/mutex.h>
+#include <linux/mm.h>
+#include <linux/sched/signal.h>
 #include <asm/special_insns.h>
 #include <asm/fpu/api.h>
 #include <asm/cpufeature.h>
 
 #include "tuxbench.h"
+#include "tb_avx2.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("TuxTimings");
 MODULE_DESCRIPTION("Kernel-mode memory latency and bandwidth benchmark");
-MODULE_VERSION("0.4");
-
-/* AVX2 vector type — 4×u64 = 256 bits, unaligned-safe */
-typedef unsigned long long v4u64 __attribute__((vector_size(32), aligned(1)));
+MODULE_VERSION("0.6");
 
 static bool tb_avx2;
+
+/* One benchmark at a time: runs are long and allocate large buffers. */
+static DEFINE_MUTEX(tb_lock);
 
 /* ── Constants ──────────────────────────────────────────────────────────── */
 
@@ -76,9 +80,13 @@ static bool tb_avx2;
 #define BW_PASSES_MAX   64
 
 /* Buffer sizing — override via module params */
-static ulong bw_buf_mb = 512;
+static ulong bw_buf_mb = 0;
 module_param(bw_buf_mb, ulong, 0444);
-MODULE_PARM_DESC(bw_buf_mb, "Bandwidth buffer size in MB per thread (default 512)");
+MODULE_PARM_DESC(bw_buf_mb, "Total bandwidth buffer size in MB, split across threads "
+                            "(default 0 = auto: max(512 MB, 4x L3), capped at 1/8 of RAM)");
+
+/* AVX2 work is done in chunks so preemption is never disabled for long */
+#define TB_FPU_CHUNK    (1UL << 20)
 
 /* ── Char device globals ─────────────────────────────────────────────── */
 
@@ -108,7 +116,7 @@ static void *tb_alloc_node(size_t bytes, int node)
     /* vmalloc_huge: added in 5.15, uses PMD-level (2 MB) mappings */
     p = vmalloc_huge(bytes, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
     if (!p)
-        p = vmalloc_node(bytes, node);
+        p = __vmalloc(bytes, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
     if (p)
         memset(p, 0, bytes);
     return p;
@@ -153,6 +161,8 @@ static void tb_shuffle(size_t *arr, size_t n, u64 *rng)
         do { r = xorshift64(rng); } while (r < threshold);
         size_t j = (size_t)(r % range);
         size_t tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+        if ((i & 0xFFFF) == 0)
+            cond_resched();
     }
 }
 
@@ -184,8 +194,8 @@ static int cmp_u64(const void *a, const void *b)
  *
  * Returns latency in picoseconds.
  */
-static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
-                                  int flush_each, int node)
+static u64 tb_latency_body(size_t buf_bytes, long long min_iters,
+                           int flush_each, int node, const bool *abort)
 {
     size_t n_nodes = buf_bytes / sizeof(tb_node_t);
     tb_node_t *nodes;
@@ -209,8 +219,6 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
 
     rng = (u64)(uintptr_t)nodes ^ (u64)ktime_get_ns();
 
-    sched_set_fifo(current);
-
     /* Build the random permutation once.  All samples chase the same chain
      * so DRAM row-hit patterns are identical across samples, eliminating
      * the inter-sample variance caused by different access patterns. */
@@ -218,8 +226,11 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
         size_t i;
         for (i = 0; i < n_nodes; i++) indices[i] = i;
         tb_shuffle(indices, n_nodes, &rng);
-        for (i = 0; i < n_nodes - 1; i++)
+        for (i = 0; i < n_nodes - 1; i++) {
             nodes[indices[i]].next = &nodes[indices[i + 1]];
+            if ((i & 0xFFFF) == 0)
+                cond_resched();
+        }
         nodes[indices[n_nodes - 1]].next = &nodes[indices[0]];
     }
 
@@ -229,8 +240,11 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
     {
         tb_node_t *p = &nodes[0];
         size_t j;
-        for (j = 0; j < n_nodes; j++)
+        for (j = 0; j < n_nodes; j++) {
             p = p->next;
+            if ((j & 0xFFFF) == 0)
+                cond_resched();
+        }
         WRITE_ONCE(nodes[0].pad[0], (char)(uintptr_t)p);
     }
 
@@ -239,6 +253,9 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
         tb_node_t *p;
         u64 t0, t1, iters;
         long long elapsed_ns;
+
+        if (READ_ONCE(*abort))
+            break;
 
         if (flush_each)
             tb_flush_all();
@@ -259,6 +276,10 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
         }
         t1 = ktime_get_ns();
         migrate_enable();
+        /* SCHED_FIFO and possibly tens of seconds in total: give
+         * non-preemptible (PREEMPT_NONE/VOLUNTARY) kernels a scheduling
+         * point between samples to avoid soft lockups / RCU stalls. */
+        cond_resched();
 
         /* prevent optimising away the pointer chase */
         WRITE_ONCE(nodes[0].pad[0], (char)(uintptr_t)p);
@@ -291,13 +312,65 @@ static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
         }
     }
 
-    sched_set_normal(current, 0);
-
     kvfree(indices);
     tb_free(nodes, buf_bytes);
 
+    if (n == 0)
+        return 0;
     sort(samples, n, sizeof(u64), cmp_u64, NULL);
     return samples[n / 2];
+}
+
+struct lat_job {
+    size_t buf_bytes;
+    long long min_iters;
+    int flush_each, node;
+    bool abort;
+    u64 result;
+    struct completion done;
+};
+
+static int lat_thread_fn(void *arg)
+{
+    struct lat_job *j = arg;
+
+    j->result = tb_latency_body(j->buf_bytes, j->min_iters, j->flush_each,
+                                j->node, &j->abort);
+    /* complete and exit without returning into module text, so rmmod
+     * right after the ioctl cannot race with this thread's epilogue */
+    kthread_complete_and_exit(&j->done, 0);
+}
+
+/*
+ * Run the pointer chase in a SCHED_FIFO kthread bound to the current CPU,
+ * so the calling task's scheduling policy is never modified.
+ * Returns latency in picoseconds, 0 on failure or if interrupted.
+ */
+static u64 tb_measure_latency_ps(size_t buf_bytes, long long min_iters,
+                                 int flush_each, int node)
+{
+    struct lat_job j = {
+        .buf_bytes = buf_bytes, .min_iters = min_iters,
+        .flush_each = flush_each, .node = node,
+    };
+    struct task_struct *task;
+
+    init_completion(&j.done);
+    task = kthread_create(lat_thread_fn, &j, "tuxbench/lat");
+    if (IS_ERR(task))
+        return 0;
+    kthread_bind(task, raw_smp_processor_id());
+    sched_set_fifo(task);
+    wake_up_process(task);
+
+    if (wait_for_completion_killable(&j.done)) {
+        /* caller is being killed: ask the thread to stop, then wait —
+         * j lives on this stack, so we must not return before it exits */
+        WRITE_ONCE(j.abort, true);
+        wait_for_completion(&j.done);
+        return 0;
+    }
+    return j.result;
 }
 
 /* ── Cache sizing via sysfs ───────────────────────────────────────────── */
@@ -470,30 +543,27 @@ static void do_read_kernel(u64 *a, size_t n)
     if (tb_avx2) {
         /*
          * AVX2 path: 8 independent 256-bit accumulators, 256 bytes per
-         * iteration.  kernel_fpu_begin/end saves/restores YMM state.
-         * GCC vector extensions compile to vmovdqu + vpxor without
-         * requiring immintrin.h.
+         * iteration (tb_avx2.c, the only file built with -mavx2).
+         * kernel_fpu_begin() disables preemption, so work in TB_FPU_CHUNK
+         * pieces and reopen a preemption point between them.
          */
-        const char *p    = (const char *)a;
-        const char *stop = p + ((n * sizeof(u64)) & ~255UL);
-        v4u64 s0 = {}, s1 = {}, s2 = {}, s3 = {},
-              s4 = {}, s5 = {}, s6 = {}, s7 = {};
+        u64 acc[32] = {0};
+        const char *p   = (const char *)a;
+        size_t remain   = (n * sizeof(u64)) & ~255UL;
+        int i;
 
-        kernel_fpu_begin();
-        for (; p < stop; p += 256) {
-            s0 ^= *(const v4u64 *)(p +   0);
-            s1 ^= *(const v4u64 *)(p +  32);
-            s2 ^= *(const v4u64 *)(p +  64);
-            s3 ^= *(const v4u64 *)(p +  96);
-            s4 ^= *(const v4u64 *)(p + 128);
-            s5 ^= *(const v4u64 *)(p + 160);
-            s6 ^= *(const v4u64 *)(p + 192);
-            s7 ^= *(const v4u64 *)(p + 224);
+        while (remain) {
+            size_t len = remain < TB_FPU_CHUNK ? remain : TB_FPU_CHUNK;
+            kernel_fpu_begin();
+            tb_avx2_xor_read(p, len, acc);
+            kernel_fpu_end();
+            p += len;
+            remain -= len;
+            cond_resched();
         }
-        s0 ^= s1; s2 ^= s3; s4 ^= s5; s6 ^= s7;
-        s0 ^= s2; s4 ^= s6; s0 ^= s4;
-        sink = s0[0] ^ s0[1] ^ s0[2] ^ s0[3];
-        kernel_fpu_end();
+        sink = 0;
+        for (i = 0; i < 32; i++)
+            sink ^= acc[i];
     } else {
         /* Scalar fallback for CPUs without AVX2 */
         u64 s0 = 0, s1 = 0, s2 = 0, s3 = 0,
@@ -555,8 +625,8 @@ static int bw_thread_fn(void *arg)
     t1 = ktime_get_ns();
 
     t->elapsed_ns = t1 - t0;
-    complete(&t->done);
-    return 0;
+    /* never return into module text after signalling (rmmod race) */
+    kthread_complete_and_exit(&t->done, 0);
 }
 
 /* ── Bandwidth measurement ───────────────────────────────────────────── */
@@ -571,6 +641,19 @@ static int bw_thread_fn(void *arg)
  *   - all threads started simultaneously via completion; elapsed = max(elapsed)
  *   - repeat until CV² < BW_CV2_TARGET or BW_PASSES_MAX
  */
+static size_t tb_dram_buf_bytes(void);
+
+/* Total bandwidth working set, split across threads */
+static size_t tb_bw_total_bytes(void)
+{
+    size_t total = bw_buf_mb ? (size_t)bw_buf_mb << 20 : tb_dram_buf_bytes();
+    size_t ram_cap = ((size_t)totalram_pages() << PAGE_SHIFT) / 8;
+
+    if (ram_cap && total > ram_cap)
+        total = ram_cap;
+    return total;
+}
+
 static u64 tb_measure_bw(int op, int node)
 {
     cpumask_var_t phys_mask;
@@ -609,7 +692,13 @@ static u64 tb_measure_bw(int op, int node)
     if (ncpus <= 0)
         ncpus = num_online_cpus();
 
-    buf_bytes = (size_t)bw_buf_mb << 20;
+    /* Per-thread share of one total working set (copy uses 2x this).
+     * Rounded to 4 KB so every op's unrolled loop covers it exactly. */
+    buf_bytes = (tb_bw_total_bytes() / (size_t)ncpus) & ~4095UL;
+    if (op == 2)
+        buf_bytes = (buf_bytes / 2) & ~4095UL;
+    if (buf_bytes < (64UL << 10))
+        buf_bytes = 64UL << 10;
 
     threads = kcalloc(ncpus, sizeof(*threads), GFP_KERNEL);
     tasks   = kcalloc(ncpus, sizeof(*tasks),   GFP_KERNEL);
@@ -636,6 +725,9 @@ static u64 tb_measure_bw(int op, int node)
 
     for (npass = 0; npass < BW_PASSES_MAX; npass++) {
         u64 max_elapsed = 0;
+
+        if (fatal_signal_pending(current))
+            goto cleanup_bufs;
         size_t bytes_total;
         u64 bw_kbs;
         int i;
@@ -681,7 +773,8 @@ static u64 tb_measure_bw(int op, int node)
                 max_elapsed = threads[i].elapsed_ns;
         }
 
-        if (max_elapsed == 0) continue;
+        if (cpu_idx == 0 || max_elapsed == 0)
+            goto cleanup_bufs;      /* no thread ran: report failure (0) */
 
         /*
          * bw_kbs = (bytes_total / 1024) * 1e9 / elapsed_ns
@@ -691,7 +784,7 @@ static u64 tb_measure_bw(int op, int node)
          *   32 cores × 512 MB × 2 (copy) = 32 GB → 33,554,432 KB
          *   33,554,432 × 1,000,000,000 = 3.36e16 < u64_max (1.84e19) ✓
          */
-        bytes_total = (size_t)ncpus * buf_bytes * (op == 2 ? 2 : 1);
+        bytes_total = (size_t)cpu_idx * buf_bytes * (op == 2 ? 2 : 1);
         {
             u64 kb_total = (u64)bytes_total / 1024ULL;
             u64 elapsed  = max_elapsed ? max_elapsed : 1;
@@ -795,6 +888,9 @@ static long tb_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
     if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
         return -EFAULT;
 
+    if (!mutex_trylock(&tb_lock))
+        return -EBUSY;
+
     node = numa_node_id();
     /* zero only the result fields, preserving flags */
     req.lat_l1_ps = req.lat_l2_ps = req.lat_l3_ps = req.lat_dram_ps = 0;
@@ -819,6 +915,10 @@ static long tb_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
         req.bw_copy_kbs  = tb_measure_bw(2, node);
     }
 
+    mutex_unlock(&tb_lock);
+
+    if (fatal_signal_pending(current))
+        return -EINTR;
     if (copy_to_user((void __user *)arg, &req, sizeof(req)))
         return -EFAULT;
 
@@ -835,6 +935,7 @@ static const struct file_operations tb_fops = {
     .open           = tb_open,
     .release        = tb_release,
     .unlocked_ioctl = tb_ioctl,
+    .compat_ioctl   = compat_ptr_ioctl,
 };
 
 /* ── Module init / exit ──────────────────────────────────────────────── */

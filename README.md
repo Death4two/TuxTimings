@@ -1,22 +1,6 @@
 <h1 align="center">TuxTimings</h1>
 
-### Screenshots
-
-**Zen 5 / DDR5 memory timings**
-
-<img src="screenshot.png" alt="DDR5 timings" width="720">
-
-**DDR5 controller configuration and electrical settings**
-
-<img src="screenshot-ddr5-config.png" alt="DDR5 electrical settings" width="720">
-
-**DDR5 SPD contents with JEDEC / XMP 3.0 / EXPO profiles**
-
-<img src="screenshot-spd.png" alt="SPD profiles" width="720">
-
-**CPU monitoring, voltages, temperatures and fan labels**
-
-<img src="screenshot-cpu.png" alt="CPU monitoring" width="720">
+![TuxTimings](screenshot.png "TuxTimings")
 
 ### Supported CPUs
 
@@ -26,7 +10,8 @@ If your CPU family is not listed or shows incomplete readings, you can help by r
 
 ### Documentation
 
-- **PM table indices reference**: [`Linux/docs/PM_TABLE_INDICES.md`](Linux/docs/PM_TABLE_INDICES.md)
+- **PM table registry and evidence**: [`Linux/docs/SMU_PM_TABLE_MAP.md`](Linux/docs/SMU_PM_TABLE_MAP.md)
+- **Historical PM table reference**: [`Linux/docs/PM_TABLE_INDICES.md`](Linux/docs/PM_TABLE_INDICES.md)
 
 ### Prerequisites
 
@@ -39,7 +24,7 @@ If your CPU family is not listed or shows incomplete readings, you can help by r
 > - Arch: `gtk4` + `gmp`  
 > - Debian/Ubuntu: `libgtk-4-dev` + `libgmp-dev`
 
-> **Note:** TuxTimings automatically loads `ryzen_smu` and `aod_voltages` on startup and unloads them on exit. No manual `modprobe` is needed.
+> **Note:** TuxTimings automatically loads `ryzen_smu` and `aod_voltages` on startup and unloads only modules it loaded itself on exit. No manual `modprobe` is needed.
 
 ### Fan speeds & board sensors
 
@@ -80,14 +65,22 @@ This uses the included PKGBUILD to build and install via pacman. The `aod-voltag
 sudo apt update
 
 # Runtime deps (needed to run/install the .deb)
-sudo apt install -y libgtk-4-1 libgmp10 policykit-1 dmidecode kmod
+# Debian 13+ / Ubuntu 24.04+ / Mint 22+: pkexec
+# Older releases (Debian 12, Ubuntu 22.04): replace pkexec with policykit-1
+sudo apt install -y libgtk-4-1 libgmp10 pkexec dmidecode kmod
 
 # Build deps (only needed if building from source / creating the .deb)
-sudo apt install -y build-essential pkg-config libgtk-4-dev libgmp-dev
+sudo apt install -y git build-essential pkg-config libgtk-4-dev libgmp-dev
 
+git clone https://github.com/Death4two/TuxTimings.git
+cd TuxTimings
 ./install.sh --deb
 sudo apt install ./tuxtimings_*.deb
 ```
+
+The `.deb` contains the app only. For memory voltages and the kernel-mode
+benchmark, also install the `aod-voltages` / `tuxbench` modules with `./install.sh`
+(requires `dkms` and your kernel headers).
 
 #### Any Linux (direct install)
 
@@ -95,7 +88,7 @@ sudo apt install ./tuxtimings_*.deb
 ./install.sh
 ```
 
-Builds from source and installs to `/opt/TuxTimings/` with a launcher at `/usr/bin/tuxtimings`, polkit policy, desktop file, and icon. Root privileges are requested automatically via sudo.
+Builds from source and installs to `/opt/TuxTimings/` with a launcher at `/usr/bin/tuxtimings`, polkit policy, desktop file, and icon. Root privileges are requested automatically via pkexec.
 
 #### Uninstall (direct install)
 

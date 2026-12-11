@@ -1,10 +1,16 @@
 CC       = gcc
 PKG      = gtk4
-CFLAGS   = -Wall -Wextra -O2 -march=native -mclflushopt $(shell pkg-config --cflags $(PKG)) \
+# CPU-specific flags. Default targets the build machine; packagers should use
+# a portable baseline, e.g. `make ARCHFLAGS="-march=x86-64-v3 -mclflushopt"`
+# (bench.c needs AVX2 + clflushopt at compile time; AVX-512 is dispatched at
+# runtime via target attributes + __builtin_cpu_supports).
+ARCHFLAGS ?= -march=native -mclflushopt
+CFLAGS   = -Wall -Wextra -O2 $(ARCHFLAGS) $(shell pkg-config --cflags $(PKG)) \
            -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 -MMD -MP
 LDFLAGS  = $(shell pkg-config --libs $(PKG)) -pie -lpthread -lgmp
 SRCS     = $(wildcard src/*.c)
 OBJS     = $(SRCS:.c=.o)
+DEPS     = $(OBJS:.o=.d)
 TARGET   = tuxtimings
 
 all: $(TARGET)
@@ -21,11 +27,10 @@ FORCE:
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-# Recompile objects when shared structure definitions change.
--include $(OBJS:.o=.d)
-
 src/%.o: src/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+-include $(DEPS)
 
 # Build the tuxbench kernel module (optional — app works without it)
 kmod:
@@ -48,7 +53,10 @@ tests/test_decode: tests/test_decode.c src/dram_decode.c src/util.c src/pm_table
 tests/test_spd: tests/test_spd.c src/spd_decode.c
 	$(CC) -Wall -Wextra -O1 -o $@ $^
 
-clean: kmod-clean clean-app
+# Does not require kernel headers: the module clean is best-effort.
+clean: clean-app
+	-@if [ -d /lib/modules/$(shell uname -r)/build ]; then \
+		$(MAKE) -C src/tuxbench clean; fi
 
 clean-app:
 	rm -f src/*.o src/*.d src/build_version.h src/build_version.h.tmp $(TARGET) tests/test_decode tests/test_spd

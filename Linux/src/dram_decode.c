@@ -179,9 +179,12 @@ void umc_regs_decode(const umc_raw_regs_t *raw, bool is_ddr5, dram_channel_t *d)
     /* ── Topology: DIMM presence + rank (MemoryConfig.ReadChannelsNoLock) ──
      * UMC_D_INTERLEAVE_RDMAP_CHANNEL0 + 0x1C0 bit 19 == 0 -> channel enabled;
      * UMC_D_CHIP_SEL_DDR_CHANNEL + 0x00/0x08 bit 0 -> DIMM0/DIMM1 installed. */
-    bool channel_en = (bit_slice(raw->enabled, 19, 19) == 0);
-    d->has_dimm[0] = (raw->dimm0_config & 1u) != 0;
-    d->has_dimm[1] = (raw->dimm1_config & 1u) != 0;
+    bool channel_en = raw->enabled != UINT32_MAX &&
+                      (bit_slice(raw->enabled, 19, 19) == 0);
+    d->has_dimm[0] = raw->dimm0_config != UINT32_MAX &&
+                     (raw->dimm0_config & 1u) != 0;
+    d->has_dimm[1] = raw->dimm1_config != UINT32_MAX &&
+                     (raw->dimm1_config & 1u) != 0;
     d->present = channel_en && (d->has_dimm[0] || d->has_dimm[1]);
 
     if (is_ddr5) {
@@ -191,11 +194,18 @@ void umc_regs_decode(const umc_raw_regs_t *raw, bool is_ddr5, dram_channel_t *d)
         d->ranks[0] = umc_detect_rank_ddr4(raw->cs0_cfg, raw->cs1_cfg, 0);
         d->ranks[1] = umc_detect_rank_ddr4(raw->cs2_cfg, raw->cs3_cfg, 1);
     }
-    d->has_ranks = d->present;
+    d->has_ranks = d->present && raw->dimm0_config != UINT32_MAX &&
+                   raw->dimm1_config != UINT32_MAX;
+    if (is_ddr5) {
+        if ((d->has_dimm[0] && (raw->rank0_mask[0] == UINT32_MAX || raw->rank0_mask[1] == UINT32_MAX)) ||
+            (d->has_dimm[1] && (raw->rank1_mask[0] == UINT32_MAX || raw->rank1_mask[1] == UINT32_MAX)))
+            d->has_ranks = false;
+    } else if ((d->has_dimm[0] && raw->cs1_cfg == UINT32_MAX) ||
+               (d->has_dimm[1] && raw->cs3_cfg == UINT32_MAX)) d->has_ranks = false;
 
     /* Address config (0x50040/0x50048), per GetAddressConfig:
      * numBanks=[21:20], numCol=[19:16]+5, numRow=[11:8]+10, bankGroups=[3:2] */
-    if (d->has_dimm[0] && raw->addr_cfg0 != 0) {
+    if (d->has_dimm[0] && raw->addr_cfg0 != 0 && raw->addr_cfg0 != UINT32_MAX) {
         d->has_addr_cfg = true;
         d->num_banks       = bit_slice(raw->addr_cfg0, 21, 20);
         d->num_col         = 5 + bit_slice(raw->addr_cfg0, 19, 16);
@@ -356,7 +366,33 @@ void umc_regs_decode(const umc_raw_regs_t *raw, bool is_ddr5, dram_channel_t *d)
     d->ddr_max_rate     = bit_slice(raw->enabled, 7, 0);
     d->ddr_max_rate_enf = bit_slice(raw->regDF4, 7, 0);
 
-    d->has_config = true;
+    d->has_config = raw->regDF4 != UINT32_MAX &&
+                    raw->umcratio != UINT32_MAX &&
+                    raw->pwrdownctrl != UINT32_MAX &&
+                    raw->brstgap != UINT32_MAX &&
+                    raw->bgs0 != UINT32_MAX &&
+                    raw->bgs1 != UINT32_MAX &&
+                    raw->bgs_alt0 != UINT32_MAX &&
+                    raw->bgs_alt1 != UINT32_MAX &&
+                    raw->reg208 != UINT32_MAX &&
+                    raw->reg21C != UINT32_MAX &&
+                    raw->reg220 != UINT32_MAX &&
+                    raw->reg224 != UINT32_MAX &&
+                    raw->reg228 != UINT32_MAX &&
+                    raw->reg22C != UINT32_MAX &&
+                    raw->reg230 != UINT32_MAX &&
+                    raw->reg238 != UINT32_MAX &&
+                    raw->reg23C != UINT32_MAX &&
+                    raw->reg240 != UINT32_MAX &&
+                    raw->reg244 != UINT32_MAX &&
+                    raw->reg248 != UINT32_MAX &&
+                    raw->reg24C != UINT32_MAX &&
+                    raw->reg254 != UINT32_MAX &&
+                    raw->reg258 != UINT32_MAX &&
+                    raw->reg25C != UINT32_MAX &&
+                    raw->reg2A4 != UINT32_MAX;
+    if (is_ddr5 && (raw->ecc_burst == UINT32_MAX || raw->odtsctrl == UINT32_MAX ||
+                    raw->reg284 == UINT32_MAX)) d->has_config = false;
 
 }
 

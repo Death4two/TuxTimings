@@ -460,6 +460,23 @@ static void test_external_samples(void)
     test_external("/mnt/evo/src/timings/DDR5SPDEditor/SPD examples/Sample DDR5 5600 - XMP Only.spd", 1);
 }
 
+static void test_manufacturer_kingston(void)
+{
+    unsigned char img[sizeof(fixture)];
+    spd_info_t s;
+    memcpy(img, fixture, sizeof(img));
+    img[512] = 0x01;
+    img[513] = 0x98;
+    EXPECT(spd_decode_ddr5(img, sizeof(img), &s), "Kingston SPD decodes");
+    expect_u32(s.manufacturing.module_mfr_bank, 2, "Kingston bank");
+    expect_u32(s.manufacturing.module_mfr_code, 0x18, "Kingston code");
+    EXPECT(strcmp(s.manufacturing.module_mfr, "Kingston Technology") == 0,
+           "Kingston manufacturer: %s", s.manufacturing.module_mfr);
+    img[512] = 0x7e;
+    EXPECT(spd_decode_ddr5(img, sizeof(img), &s), "unknown manufacturer SPD decodes");
+    EXPECT(s.manufacturing.module_mfr[0] == '\0', "unknown bank stays unknown");
+}
+
 int main(void)
 {
     size_t n = b64decode(FIXTURE_B64, fixture, sizeof(fixture));
@@ -470,6 +487,7 @@ int main(void)
 
     test_helpers();
     test_fixture();
+    test_manufacturer_kingston();
     test_negative();
     test_user_profiles();
     test_external_samples();

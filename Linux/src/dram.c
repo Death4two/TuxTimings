@@ -68,16 +68,20 @@ static uint32_t smn_read(uint32_t address, bool *ok)
         return 0;
     }
 
+    uint32_t value = (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) |
+                     ((uint32_t)buf[2] << 16) | ((uint32_t)buf[3] << 24);
     if (ok) *ok = true;
-    return (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) |
-           ((uint32_t)buf[2] << 16) | ((uint32_t)buf[3] << 24);
+    return value;
 }
 
 /* Upstream author's 1-arg reader API (his decoders below call it verbatim). */
+static int timing_read_failures;
 static uint32_t read_smn(uint32_t address)
 {
     bool ok;
-    return smn_read(address, &ok);
+    uint32_t value = smn_read(address, &ok);
+    if (!ok || value == UINT32_MAX) { timing_read_failures++; return 0; }
+    return value;
 }
 
 /* ── The original TuxTimings decoders, kept as the single source for the
@@ -117,7 +121,6 @@ static void read_common_timings(uint32_t offset, dram_timings_t *d)
     d->tcl     = bit_slice(reg50204, 5, 0);
     d->trcd_rd = bit_slice(reg50204, 21, 16);
     d->trcd_wr = bit_slice(reg50204, 29, 24);
-    if (d->trcd_wr == 0) d->trcd_wr = d->trcd_rd;
     d->tras    = bit_slice(reg50204, 14, 8);
     d->trp     = bit_slice(reg50208, 21, 16);
     d->trc     = bit_slice(reg50208, 7, 0);
@@ -130,7 +133,6 @@ static void read_common_timings(uint32_t offset, dram_timings_t *d)
     d->wtrl    = bit_slice(reg50214, 22, 16);
     d->tcwl    = bit_slice(reg50214, 5, 0);
     d->twr     = bit_slice(reg50218, 7, 0);
-    if (d->twr == 0) d->twr = d->wtrs;
 
     d->trc_page = bit_slice(reg5021C, 31, 20);
 
@@ -195,6 +197,8 @@ static void read_ddr5_timings(uint32_t offset, dram_timings_t *d)
     for (int i = 0; i < 4; i++) {
         if (trfc_regs[i] != 0x00C00138) { trfc_reg = trfc_regs[i]; break; }
     }
+    /* All four at the default value: it is the real setting (ZenStates-Core). */
+    if (trfc_reg == 0) trfc_reg = trfc_regs[0];
     if (trfc_reg) {
         d->rfc  = bit_slice(trfc_reg, 15, 0);
         d->rfc2 = bit_slice(trfc_reg, 31, 16);
@@ -258,11 +262,11 @@ static void read_ddr4_timings(uint32_t offset, dram_timings_t *d)
     do {                                                          \
         bool ok_;                                                  \
         (dst) = smn_read((off) | (reg), &ok_);                     \
-        if (!ok_) fails++;                                         \
+        if (!ok_) { (dst) = UINT32_MAX; fails++; }                                         \
     } while (0)
 
 /* Read the whole UMC register block of one channel. */
-static void read_umc_block(uint32_t off, umc_raw_regs_t *r, int *fails_out)
+static void read_umc_block(uint32_t off, bool is_ddr5, umc_raw_regs_t *r, int *fails_out)
 {
     int fails = 0;
 
@@ -283,10 +287,10 @@ static void read_umc_block(uint32_t off, umc_raw_regs_t *r, int *fails_out)
     SMN_READ(r->cs3_cfg,      off, 0x5000C);
 
     /* DDR5 rank address masks: DIMM0 regs 0x50020/0x50024, DIMM1 0x50028/0x5002C */
-    SMN_READ(r->rank0_mask[0], off, 0x50020);
-    SMN_READ(r->rank0_mask[1], off, 0x50024);
-    SMN_READ(r->rank1_mask[0], off, 0x50028);
-    SMN_READ(r->rank1_mask[1], off, 0x5002C);
+    if (is_ddr5) SMN_READ(r->rank0_mask[0], off, 0x50020);
+    if (is_ddr5) SMN_READ(r->rank0_mask[1], off, 0x50024);
+    if (is_ddr5) SMN_READ(r->rank1_mask[0], off, 0x50028);
+    if (is_ddr5) SMN_READ(r->rank1_mask[1], off, 0x5002C);
 
     /* Address config per DIMM */
     SMN_READ(r->addr_cfg0, off, 0x50040);
@@ -299,9 +303,9 @@ static void read_umc_block(uint32_t off, umc_raw_regs_t *r, int *fails_out)
     SMN_READ(r->bgs_alt1, off, 0x500D4);
 
     /* Config registers */
-    SMN_READ(r->ecc_burst,   off, 0x50100);
+    if (is_ddr5) SMN_READ(r->ecc_burst,   off, 0x50100);
     SMN_READ(r->pwrdownctrl, off, 0x5012C);
-    SMN_READ(r->odtsctrl,    off, 0x50130);
+    if (is_ddr5) SMN_READ(r->odtsctrl,    off, 0x50130);
     SMN_READ(r->brstgap,     off, 0x50198);
 
     /* Timings */
@@ -333,16 +337,16 @@ static void read_umc_block(uint32_t off, umc_raw_regs_t *r, int *fails_out)
     SMN_READ(r->trfc[1],  off, 0x50264);
     SMN_READ(r->trfc[2],  off, 0x50268);
     SMN_READ(r->trfc[3],  off, 0x5026C);
-    SMN_READ(r->reg284,   off, 0x50284);
-    SMN_READ(r->reg288,   off, 0x50288);
-    SMN_READ(r->reg28C,   off, 0x5028C);
+    if (is_ddr5) SMN_READ(r->reg284,   off, 0x50284);
+    if (is_ddr5) SMN_READ(r->reg288,   off, 0x50288);
+    if (is_ddr5) SMN_READ(r->reg28C,   off, 0x5028C);
     SMN_READ(r->reg2A4,   off, 0x502A4);
-    SMN_READ(r->reg2A8,   off, 0x502A8);
-    SMN_READ(r->rfcsb[0], off, 0x502C0);
-    SMN_READ(r->rfcsb[1], off, 0x502C4);
-    SMN_READ(r->rfcsb[2], off, 0x502C8);
-    SMN_READ(r->rfcsb[3], off, 0x502CC);
-    SMN_READ(r->reg2E0,   off, 0x502E0);
+    if (is_ddr5) SMN_READ(r->reg2A8,   off, 0x502A8);
+    if (is_ddr5) SMN_READ(r->rfcsb[0], off, 0x502C0);
+    if (is_ddr5) SMN_READ(r->rfcsb[1], off, 0x502C4);
+    if (is_ddr5) SMN_READ(r->rfcsb[2], off, 0x502C8);
+    if (is_ddr5) SMN_READ(r->rfcsb[3], off, 0x502CC);
+    if (is_ddr5) SMN_READ(r->reg2E0,   off, 0x502E0);
 
     *fails_out = fails;
 }
@@ -351,6 +355,7 @@ void dram_read_channels(bool is_ddr5, float mem_speed_hint_mhz, float bclk_mhz,
                         dram_channel_t *chans, int *chan_count)
 {
     *chan_count = 0;
+    (void)mem_speed_hint_mhz; /* PM MCLK must not override UMC timing calculations. */
 
     if (!dram_smn_open())
         return;
@@ -373,7 +378,7 @@ void dram_read_channels(bool is_ddr5, float mem_speed_hint_mhz, float bclk_mhz,
             continue;
         }
         /* bit 19 == 0 means the channel is enabled (ZenStates-Core) */
-        bool chan_en = (bit_slice(en, 19, 19) == 0);
+        bool chan_en = en != UINT32_MAX && (bit_slice(en, 19, 19) == 0);
 
         if (!chan_en) {
             /* Still record it (disabled but present UMC) for diagnostics. */
@@ -384,11 +389,13 @@ void dram_read_channels(bool is_ddr5, float mem_speed_hint_mhz, float bclk_mhz,
         }
 
         int fails = 0;
-        read_umc_block(off, &d->raw, &fails);
+        read_umc_block(off, is_ddr5, &d->raw, &fails);
         d->read_failures = fails;
-
         d->is_ddr5 = is_ddr5;
         umc_regs_decode(&d->raw, is_ddr5, d);
+        if (fails) d->has_config = false;
+        if (!d->present) { (*chan_count)++; continue; }
+        timing_read_failures = 0;
 
         /* Author's own decoders fill dram_timings_t (live SMN reads at this
          * channel's offset). */
@@ -404,12 +411,16 @@ void dram_read_channels(bool is_ddr5, float mem_speed_hint_mhz, float bclk_mhz,
             if (d->t.rdpre < 2u) d->t.rdpre += 1u;
         }
 
-        /* Authoritative sources win: PM-table MT/s first, else ratio x real BCLK
-         * (BaseDramTimings.Frequency logic). */
-        if (mem_speed_hint_mhz > 0.0f)
-            d->t.frequency_hint_mhz = mem_speed_hint_mhz;
-        else if (bclk_mhz > 0.0f)
-            d->t.frequency_hint_mhz = umc_ratio_to_memspeed(d->raw.umcratio, is_ddr5, bclk_mhz);
+        d->read_failures += timing_read_failures;
+        if (timing_read_failures) {
+            memset(&d->t, 0, sizeof(d->t));
+            (*chan_count)++;
+            continue;
+        }
+        d->has_timings = true;
+        /* UMC ratio is authoritative; use nominal BCLK if unavailable. */
+        d->t.frequency_hint_mhz = umc_ratio_to_memspeed(d->raw.umcratio, is_ddr5,
+                                                       bclk_mhz > 0 ? bclk_mhz : 100.0f);
         float mtaps = d->t.frequency_hint_mhz;
         if (mtaps > 0.0f) {
             d->t.trefi_ns  = clocks_to_ns(d->t.refi, mtaps);
@@ -441,16 +452,65 @@ void dram_rescale_ns(dram_channel_t *chans, int chan_count, float mtaps)
     }
 }
 
-/* Original public API (single-channel, UMC0): kept — fills the author's
- * struct via his own decoders. New code should use dram_read_channels(). */
+static int read_smn_ok(uint32_t address, uint32_t *val)
+{
+    bool ok;
+    *val = smn_read(address, &ok);
+    return ok;
+}
+
+/*
+ * Find the first populated UMC channel (ZenStates-Core style): channels are
+ * spaced 1 << 20 apart in SMN space on Zen2/3 (DDR4) and Zen4/5 (DDR5).
+ * A channel is used when bit 19 of 0x50DF0 is clear and a DIMM is present
+ * (bit 0 of 0x50000 or 0x50008); 0xFFFFFFFF means the UMC is absent.
+ * Returns 1 and sets *offset on success, 0 if SMN is unreadable.
+ */
+static int find_umc_offset(uint32_t *offset)
+{
+    int any_read = 0;
+    for (uint32_t ch = 0; ch < 8; ch++) {
+        uint32_t off = ch << 20;
+        uint32_t cfg;
+        if (!read_smn_ok(off | 0x50DF0, &cfg))
+            continue;
+        any_read = 1;
+        if (cfg == 0xFFFFFFFFu)
+            continue;               /* UMC instance absent */
+        if (bit_slice(cfg, 19, 19))
+            continue;               /* channel disabled */
+        /* ZenStates-Core: only use a channel with a DIMM present
+         * (bit 0 of 0x50000 / 0x50008 = chip-select base enabled) */
+        uint32_t cs0 = 0, cs1 = 0;
+        read_smn_ok(off | 0x50000, &cs0);
+        read_smn_ok(off | 0x50008, &cs1);
+        if (!bit_slice(cs0, 0, 0) && !bit_slice(cs1, 0, 0))
+            continue;
+        *offset = off;
+        return 1;
+    }
+    if (!any_read)
+        return 0;
+    /* No channel identified via 0x50DF0: fall back to UMC0 if its timing
+     * register looks populated (previous behaviour). */
+    uint32_t t;
+    if (read_smn_ok(0x50204, &t) && t != 0 && t != 0xFFFFFFFFu) {
+        *offset = 0;
+        return 1;
+    }
+    return 0;
+}
+
 void dram_read_timings(int codename_index, dram_timings_t *out)
 {
     memset(out, 0, sizeof(*out));
+
+    int ddr5;
     switch (codename_index) {
     case 20: case 21: /* Raphael (Ryzen 7000), Phoenix (Ryzen 7040/8040) — Zen4 DDR5 */
     case 22: case 24: /* Strix Point / Hawk Point — Zen5/Zen4c DDR5 */
     case 23:          /* Granite Ridge (Ryzen 9000) — Zen5 DDR5 */
-        read_ddr5_timings(0, out);
+        ddr5 = 1;
         break;
     case 2:  /* Renoir (APU, DDR4/LPDDR4) */
     case 3:  /* Picasso (APU, DDR4) */
@@ -461,9 +521,24 @@ void dram_read_timings(int codename_index, dram_timings_t *out)
     case 17: /* Lucienne (APU, DDR4/LPDDR4) */
     case 4: case 9: case 10: case 12: case 18: case 19:
         /* Matisse, Summit, Pinnacle, Vermeer, Naples, Chagall (DDR4) */
-        read_ddr4_timings(0, out);
+        ddr5 = 0;
         break;
     default:
-        break;
+        return;
     }
+
+    uint32_t offset;
+    if (!find_umc_offset(&offset))
+        return; /* SMN unavailable: leave everything zeroed, no fake flags */
+
+    timing_read_failures = 0;
+    if (ddr5)
+        read_ddr5_timings(offset, out);
+    else
+        read_ddr4_timings(offset, out);
+
+    /* Any failed SMN read makes the snapshot untrustworthy: report nothing
+     * (cmd2t stays "" so the UI shows a dash) instead of zeros as data. */
+    if (timing_read_failures)
+        memset(out, 0, sizeof(*out));
 }

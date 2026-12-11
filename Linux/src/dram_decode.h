@@ -113,6 +113,7 @@ typedef struct {
     uint32_t smn_offset;     /* channel SMN offset (i << 20) */
     int    read_failures;    /* SMN reads that failed for this channel */
     bool   is_ddr5;
+    bool   has_timings;      /* Basic timing read completed successfully. */
 
     /* Topology */
     bool   has_dimm[2];

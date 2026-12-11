@@ -83,6 +83,7 @@ typedef struct {
     GtkWidget *lbl_core_freq[MAX_CORES];     /* MHz (cpufreq)                 */
     GtkWidget *lbl_core_pw[MAX_CORES];       /* W  (SMU PM table)             */
     GtkWidget *lbl_core_c0[MAX_CORES];       /* C0% (SMU PM table)            */
+    GtkWidget *lbl_core_cc1[MAX_CORES];      /* CC1% (SMU PM table)           */
     GtkWidget *lbl_core_cc6[MAX_CORES];      /* CC6% (SMU PM table)           */
     int        cpu_core_volt_rows;
 

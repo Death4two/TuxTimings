@@ -21,6 +21,7 @@
 #include "pi_bench.h"
 #include <gmp.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <stdatomic.h>
 #include <time.h>
 #include <stdlib.h>
@@ -153,6 +154,7 @@ typedef struct {
     _Atomic int         next_pair;
     int                 M;          /* current number of valid tasks */
     int                 shutdown;
+    sem_t              *gate;       /* posted once barriers are initialised */
     pthread_barrier_t  *bar_start;
     pthread_barrier_t  *bar_end;
 } merge_ctx_t;
@@ -170,6 +172,11 @@ static void merge_pair(bs_task_t *dst, bs_task_t *a, bs_task_t *b)
 static void *merge_worker(void *arg)
 {
     merge_ctx_t *ctx = arg;
+    /* Barriers are sized by the number of workers actually started, so wait
+     * until the main thread has initialised them (or told us to quit). */
+    sem_wait(ctx->gate);
+    if (ctx->shutdown)
+        return NULL;
     for (;;) {
         pthread_barrier_wait(ctx->bar_start);
         if (ctx->shutdown || ctx->M <= 1) {
@@ -236,34 +243,51 @@ void pi_bench_run(int n_digits, pi_results_t *out)
 
     int nstarted = 0;
     for (int i = 0; i < nthreads; i++) {
-        if (pthread_create(&tids[i], NULL, bs_queue_worker, &q) == 0)
+        if (pthread_create(&tids[nstarted], NULL, bs_queue_worker, &q) == 0)
             nstarted++;
     }
     for (int i = 0; i < nstarted; i++)
         pthread_join(tids[i], NULL);
+    /* No worker could be started: compute every task on this thread. */
+    if (nstarted == 0)
+        bs_queue_worker(&q);
 
     /* Merge all M task results with a parallel tree reduction. */
-    if (M > 1 && nthreads > 1) {
-        pthread_barrier_t bar_start, bar_end;
-        pthread_barrier_init(&bar_start, NULL, (unsigned)(nthreads + 1));
-        pthread_barrier_init(&bar_end,   NULL, (unsigned)(nthreads + 1));
+    pthread_barrier_t bar_start, bar_end;
+    sem_t gate;
+    merge_ctx_t mctx;
+    pthread_t *mtids = NULL;
+    int mnstarted = 0;
 
-        merge_ctx_t mctx;
+    if (M > 1 && nthreads > 1) {
+        sem_init(&gate, 0, 0);
         mctx.tasks     = tasks;
         mctx.M         = M;
         mctx.shutdown  = 0;
+        mctx.gate      = &gate;
         mctx.bar_start = &bar_start;
         mctx.bar_end   = &bar_end;
         atomic_init(&mctx.next_pair, 0);
 
-        pthread_t *mtids = calloc((size_t)nthreads, sizeof(pthread_t));
-        int mnstarted = 0;
+        mtids = calloc((size_t)nthreads, sizeof(pthread_t));
         if (mtids) {
             for (int i = 0; i < nthreads; i++) {
-                if (pthread_create(&mtids[i], NULL, merge_worker, &mctx) == 0)
+                if (pthread_create(&mtids[mnstarted], NULL, merge_worker, &mctx) == 0)
                     mnstarted++;
             }
         }
+        if (mnstarted == 0) {
+            free(mtids);
+            mtids = NULL;
+            sem_destroy(&gate);
+        }
+    }
+
+    if (mnstarted > 0) {
+        /* barriers: started workers + this thread */
+        pthread_barrier_init(&bar_start, NULL, (unsigned)(mnstarted + 1));
+        pthread_barrier_init(&bar_end,   NULL, (unsigned)(mnstarted + 1));
+        for (int i = 0; i < mnstarted; i++) sem_post(&gate);
 
         while (mctx.M > 1) {
             atomic_store(&mctx.next_pair, 0);
@@ -305,6 +329,7 @@ void pi_bench_run(int n_digits, pi_results_t *out)
         free(mtids);
         pthread_barrier_destroy(&bar_start);
         pthread_barrier_destroy(&bar_end);
+        sem_destroy(&gate);
     } else {
         /* Fallback: serial merge */
         for (int i = 1; i < M; i++) {
@@ -331,7 +356,8 @@ void pi_bench_run(int n_digits, pi_results_t *out)
     mpf_set_z(fQ, tasks[0].Q);
     mpf_set_z(fT, tasks[0].T);
     mpf_mul(fQ, fQ, sqrt_part);   /* fQ = Q × 426880 × sqrt(10005) */
-    mpf_div(fQ, fQ, fT);          /* fQ = pi                        */
+    if (mpf_sgn(fT) != 0)         /* guard: GMP aborts on divide by 0 */
+        mpf_div(fQ, fQ, fT);      /* fQ = pi                        */
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
 

@@ -11,7 +11,7 @@
  * (see dram_decode.c). Hardware access lives here, decoding lives there.
  */
 
-/* Original single-channel entry (UMC0), author's API — kept. */
+/* Original single-channel entry: first populated UMC, author's API. */
 void dram_read_timings(int codename_index, dram_timings_t *out);
 
 /* Open/close the SMN interface (idempotent). Returns 1 on success. */
@@ -21,8 +21,7 @@ void dram_smn_close(void);
 /*
  * Probe UMC0..UMC7 and decode every channel (present flag distinguishes
  * populated ones).
- * mem_speed_hint_mhz: effective MT/s from an authoritative source (PM table),
- *   0 to derive it from the UMC ratio register.
+ * mem_speed_hint_mhz: retained for API compatibility; UMC ratio is authoritative.
  * bclk_mhz: base clock (0 -> default 100 MHz).
  * Fills chans[0..MAX_UMC_CHANNELS-1] and *chan_count = probed count.
  */

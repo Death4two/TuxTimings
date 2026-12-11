@@ -1,3 +1,4 @@
+#include <math.h>
 #include "ui.h"
 #include "backend.h"
 #include "pm_layouts.h"
@@ -29,38 +30,30 @@ static const char *css_data =
     "notebook > header > tabs > tab { color: #8B949E; background: transparent; padding: 6px 16px; font-size: 0.9em; }\n"
     "notebook > header > tabs > tab:checked { color: #E6EDF3; border-bottom: 2px solid #3FB950; }\n"
     "notebook > stack { background: transparent; }\n"
+    /* Themes (notably light Adwaita, which GTK falls back to when running
+     * as root without access to the user's color-scheme preference) paint
+     * buttons with background-image/box-shadow on top of background-color.
+     * Clear those so the dark palette below always applies. */
+    "button, dropdown > button { background-image: none; box-shadow: none; text-shadow: none; }\n"
     "dropdown { background-color: #161B22; color: #E6EDF3; font-size: 0.9em; }\n"
-    "dropdown > button { background-color: #161B22; background-image: none; box-shadow: none; color: #E6EDF3; border: 1px solid #30363D; }\n"
-    /* Popover list */
-    "popover { background-color: #161B22; background-image: none; color: #E6EDF3; border: 1px solid #30363D; }\n"
-    "popover > contents { background-color: #161B22; background-image: none; color: #E6EDF3; box-shadow: none; }\n"
-    "popover list, popover list row { background-color: #161B22; background-image: none; color: #E6EDF3; }\n"
-    "popover list row:hover { background-color: #21262D; background-image: none; color: #E6EDF3; }\n"
-    "popover list row:selected, popover list row:selected:focus, popover list row:selected:hover { background-color: #30363D; background-image: none; color: #E6EDF3; }\n"
-    "popover entry, dropdown > popover entry { background-color: #0D1117; background-image: none; color: #E6EDF3; border: 1px solid #30363D; box-shadow: none; }\n"
-    "arrow { color: #E6EDF3; }\n"
-    "popover arrow { color: #161B22; background-color: #161B22; background-image: none; border-color: #30363D; }\n"
+    "dropdown > button { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; }\n"
+    "dropdown > button:hover, dropdown > button:checked { background-color: #21262D; }\n"
+    "dropdown arrow { color: #8B949E; }\n"
+    "popover > contents { background-color: #161B22; color: #E6EDF3; border: 1px solid #30363D; box-shadow: none; }\n"
+    "popover > arrow { background-color: #161B22; border-color: #30363D; }\n"
+    "popover listview, popover list { background: transparent; color: #E6EDF3; }\n"
+    "popover row { background: transparent; color: #E6EDF3; }\n"
+    "popover row:hover, popover row:selected { background-color: #30363D; }\n"
     "scrolledwindow { background: transparent; }\n"
-    "textview, textview text { background-color: #0D1117; background-image: none; color: #E6EDF3; }\n"
-    "scrollbar slider { background-color: #30363D; border-radius: 4px; min-width: 6px; min-height: 6px; margin: 0; border-width: 0; }\n"
-    "button { background-color: #21262D; background-image: none; box-shadow: none; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; padding: 4px 12px; font-size: 0.85em; }\n"
-    "button:hover { background-color: #30363D; background-image: none; }\n"
-    "button:disabled { opacity: 0.4; }\n"
-    /* RAM-tab sizing: original (readable) sizes; vertical fit comes from the
-     * Timings/Config sub-tabs, not from shrinking text. */
-    ".compact .label { color: #8B949E; font-size: 0.85em; min-height: 1.4em; }\n"
-    ".compact .value-highlight { color: #3FB950; font-size: 0.85em; min-height: 1.4em; }\n"
-    ".compact .section-title { color: #C9D1D9; font-size: 0.9em; font-weight: bold; }\n"
-    ".compact .section-box { background-color: #161B22; border-radius: 6px; padding: 8px; }\n"
-    ".compact .footer-muted { font-size: 0.8em; }\n";
+    /* Keep GTK scrollbar slider measurements non-negative across themes. */
+    "scrollbar slider { min-width: 8px; min-height: 8px; margin: 0; }\n"
+    "button { background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; padding: 4px 12px; font-size: 0.85em; }\n"
+    "button:hover { background-color: #30363D; }\n"
+    "button:active, button:checked { background-color: #30363D; }\n"
+    "button:disabled { opacity: 0.4; }\n";
 
 static void load_css(void)
 {
-    /* Dark mode baseline so unstyled surfaces (popovers, tooltips, scrollbars,
-     * menu popups) come from Adwaita-dark instead of the light theme. */
-    g_object_set(gtk_settings_get_default(),
-                 "gtk-application-prefer-dark-theme", TRUE, NULL);
-
     GtkCssProvider *provider = gtk_css_provider_new();
     gtk_css_provider_load_from_string(provider, css_data);
     gtk_style_context_add_provider_for_display(
@@ -68,6 +61,24 @@ static void load_css(void)
         GTK_STYLE_PROVIDER(provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(provider);
+}
+
+/* The UI is a fixed dark design. Ask GTK for the dark theme variant so
+ * stock widgets (popovers, text views, scrollbars) match it, even when
+ * running as root where the desktop's color-scheme preference is unreadable. */
+static void prefer_dark_theme(void)
+{
+    GtkSettings *settings = gtk_settings_get_default();
+    if (!settings) return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(settings);
+    GParamSpec *ps = g_object_class_find_property(klass, "gtk-interface-color-scheme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE)) {
+        g_object_set(settings, "gtk-interface-color-scheme", 2 /* GTK_INTERFACE_COLOR_SCHEME_DARK */, NULL);
+        return;
+    }
+    ps = g_object_class_find_property(klass, "gtk-application-prefer-dark-theme");
+    if (ps && (ps->flags & G_PARAM_WRITABLE))
+        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, NULL);
 }
 
 /* ── HiDPI fix for running elevated via pkexec ──────────────────────────
@@ -501,8 +512,8 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
         GtkWidget *g = gtk_grid_new();
         gtk_grid_set_row_spacing(GTK_GRID(g), 2);
         gtk_grid_set_column_spacing(GTK_GRID(g), 8);
-        const char *hdr[] = { "Core", "°C", "OS T0/T1", "MHz", "V", "W", "C0%", "CC6%" };
-        for (int c = 0; c < 8; c++)
+        const char *hdr[] = { "Core", "°C", "OS T0/T1", "MHz", "V", "W", "C0%", "CC1%", "CC6%" };
+        for (int c = 0; c < 9; c++)
             gtk_grid_attach(GTK_GRID(g), make_label(hdr[c], "label"), c, 0, 1, 1);
         for (int i = 0; i < MAX_CORES; i++) {
             char lbl[8];
@@ -516,8 +527,9 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
             gtk_grid_attach(GTK_GRID(g), w->lbl_core_volt[i] = make_value("—"), 4, rr, 1, 1);
             gtk_grid_attach(GTK_GRID(g), w->lbl_core_pw[i]   = make_value("—"), 5, rr, 1, 1);
             gtk_grid_attach(GTK_GRID(g), w->lbl_core_c0[i]   = make_value("—"), 6, rr, 1, 1);
-            gtk_grid_attach(GTK_GRID(g), w->lbl_core_cc6[i]  = make_value("—"), 7, rr, 1, 1);
-            for (int c = 0; c < 8; c++)
+            gtk_grid_attach(GTK_GRID(g), w->lbl_core_cc1[i]  = make_value("—"), 7, rr, 1, 1);
+            gtk_grid_attach(GTK_GRID(g), w->lbl_core_cc6[i]  = make_value("—"), 8, rr, 1, 1);
+            for (int c = 0; c < 9; c++)
                 gtk_widget_set_visible(gtk_grid_get_child_at(GTK_GRID(g), c, rr), FALSE);
         }
         w->cpu_core_volt_rows = 0;
@@ -531,7 +543,7 @@ static GtkWidget *build_cpu_tab(app_widgets_t *w)
             "• OS T0/T1 — Linux logical CPU load; MHz — SMU or cpufreq",
             "• V, W — per-core voltage and power from the SMU PM table",
             "• C0% — silicon-measured core-awake share (not OS load)",
-            "• CC6% — core deep-sleep share; C0+CC1+CC6 ~= 100%",
+            "• CC1/CC6% — SMU idle residency; N/A if unavailable",
         };
         for (size_t b = 0; b < sizeof(bullets) / sizeof(bullets[0]); b++) {
             GtkWidget *l = make_label(bullets[b], "label");
@@ -758,8 +770,6 @@ static void spd_fill_profile_grid(app_widgets_t *w)
                      t->cl_min ? (snprintf(buf, sizeof(buf), "%u – %u (even)",
                                            t->cl_min, t->cl_max), buf) : "N/A");
         grid_row_txt(g, &r, "tAA", PS(buf,  sizeof(buf),  t->taa_ps,  tck));
-        grid_row_txt(g, &r, "tRCD", PS(buf2, sizeof(buf2), t->trcd_ps, tck));
-        (void)buf2;
         grid_row_txt(g, &r, "tRCD", PS(buf,  sizeof(buf),  t->trcd_ps, tck));
         grid_row_txt(g, &r, "tRP", PS(buf,  sizeof(buf),  t->trp_ps,  tck));
         grid_row_txt(g, &r, "tRAS", PS(buf,  sizeof(buf),  t->tras_ps, tck));
@@ -1207,8 +1217,9 @@ static void refresh_ui(app_widgets_t *w)
     set_label_fmt(w->lbl_fclk, "%.0f MHz", m->fclk_mhz);
     set_legacy_value(w->lbl_uclk, m->uclk_mhz, uv->uclk_mhz, 0, " MHz", "N/A");
     set_label_fmt(w->lbl_bclk, "%.1f MHz", m->bclk_mhz);
-    set_label_text(w->lbl_gdm, d ? (d->t.gdm_enabled ? "True" : "False") : "N/A");
-    set_label_text(w->lbl_powerdown, d ? (d->t.power_down_enabled ? "True" : "False") : "N/A");
+    const dram_channel_t *timing = d && d->has_timings ? d : NULL;
+    set_label_text(w->lbl_gdm, timing ? (d->t.gdm_enabled ? "True" : "False") : "N/A");
+    set_label_text(w->lbl_powerdown, timing ? (d->t.power_down_enabled ? "True" : "False") : "N/A");
 
     /* SPD temp */
     if (mi >= 0 && mi < m->spd_temps_count)
@@ -1231,7 +1242,7 @@ static void refresh_ui(app_widgets_t *w)
         else
             set_label_text(w->lbl_dimm_channel, "N/A");
     }
-    set_s(w->lbl_cmd2t, d, d ? d->t.cmd2t : NULL);
+    set_s(w->lbl_cmd2t, timing, d ? d->t.cmd2t : NULL);
 
 /* Helper: show voltage or "—" if unavailable (0) */
 #define SET_VOLT(lbl, val) \
@@ -1251,82 +1262,82 @@ static void refresh_ui(app_widgets_t *w)
     set_legacy_value(w->lbl_ppt, m->ppt_w, uv->ppt_w, 1, "W", "N/A");
 
     /* Primary timings (selected UMC channel) */
-    set_u(w->lbl_tcl, d, d ? d->t.tcl : 0);
-    set_u(w->lbl_trcd_rd, d, d ? d->t.trcd_rd : 0);
-    set_u(w->lbl_trcd_wr, d, d ? d->t.trcd_wr : 0);
-    set_u(w->lbl_trp, d, d ? d->t.trp : 0);
-    set_u(w->lbl_tras, d, d ? d->t.tras : 0);
-    set_u(w->lbl_trc, d, d ? d->t.trc : 0);
-    set_u(w->lbl_trrds, d, d ? d->t.trrds : 0);
-    set_u(w->lbl_trrdl, d, d ? d->t.trrdl : 0);
-    set_u(w->lbl_tfaw, d, d ? d->t.tfaw : 0);
-    set_u(w->lbl_twr, d, d ? d->t.twr : 0);
-    set_u(w->lbl_tcwl, d, d ? d->t.tcwl : 0);
-    if (d && d->is_ddr5 && d->t.rfc2 && d->refresh_mode[0] &&
+    set_u(w->lbl_tcl, timing, d ? d->t.tcl : 0);
+    set_u(w->lbl_trcd_rd, timing, d ? d->t.trcd_rd : 0);
+    set_u(w->lbl_trcd_wr, timing, d ? d->t.trcd_wr : 0);
+    set_u(w->lbl_trp, timing, d ? d->t.trp : 0);
+    set_u(w->lbl_tras, timing, d ? d->t.tras : 0);
+    set_u(w->lbl_trc, timing, d ? d->t.trc : 0);
+    set_u(w->lbl_trrds, timing, d ? d->t.trrds : 0);
+    set_u(w->lbl_trrdl, timing, d ? d->t.trrdl : 0);
+    set_u(w->lbl_tfaw, timing, d ? d->t.tfaw : 0);
+    set_u(w->lbl_twr, timing, d ? d->t.twr : 0);
+    set_u(w->lbl_tcwl, timing, d ? d->t.tcwl : 0);
+    if (timing && d->is_ddr5 && d->has_config && d->t.rfc2 && d->refresh_mode[0] &&
         strcmp(d->refresh_mode, "NORMAL") != 0)
         set_label_fmt(w->lbl_trfc_ns, "%.0f  (tRFC2: %.0f)",
                       (double)d->t.trfc_ns, (double)d->t.trfc2_ns);
     else
-        set_f(w->lbl_trfc_ns, d, d ? d->t.trfc_ns : 0);
-    set_u(w->lbl_rfc, d, d ? d->t.rfc : 0);
-    set_u(w->lbl_rfc2, d, d ? d->t.rfc2 : 0);
-    set_u(w->lbl_rfcsb, d, d ? d->t.rfcsb : 0);
+        set_f(w->lbl_trfc_ns, timing, d ? d->t.trfc_ns : 0);
+    set_u(w->lbl_rfc, timing, d ? d->t.rfc : 0);
+    set_u(w->lbl_rfc2, timing, d ? d->t.rfc2 : 0);
+    set_u(w->lbl_rfcsb, (timing && d->is_ddr5) ? timing : NULL, d ? d->t.rfcsb : 0);
 
     /* Secondary timings */
-    set_u(w->lbl_rtp, d, d ? d->t.rtp : 0);
-    set_u(w->lbl_wtrs, d, d ? d->t.wtrs : 0);
-    set_u(w->lbl_wtrl, d, d ? d->t.wtrl : 0);
-    set_u(w->lbl_rdwr, d, d ? d->t.rdwr : 0);
-    set_u(w->lbl_wrrd, d, d ? d->t.wrrd : 0);
-    set_u(w->lbl_rdrd_sc, d, d ? d->t.rdrd_sc : 0);
-    set_u(w->lbl_rdrd_sd, d, d ? d->t.rdrd_sd : 0);
-    set_u(w->lbl_rdrd_dd, d, d ? d->t.rdrd_dd : 0);
-    set_u(w->lbl_wrwr_sc, d, d ? d->t.wrwr_sc : 0);
-    set_u(w->lbl_wrwr_sd, d, d ? d->t.wrwr_sd : 0);
-    set_u(w->lbl_wrwr_dd, d, d ? d->t.wrwr_dd : 0);
-    set_u(w->lbl_refi, d, d ? d->t.refi : 0);
-    set_f(w->lbl_trefi_ns, d, d ? d->t.trefi_ns : 0);
-    set_u(w->lbl_wrpre, d, d ? d->t.wrpre : 0);
-    set_u(w->lbl_rdpre, d, d ? d->t.rdpre : 0);
+    set_u(w->lbl_rtp, timing, d ? d->t.rtp : 0);
+    set_u(w->lbl_wtrs, timing, d ? d->t.wtrs : 0);
+    set_u(w->lbl_wtrl, timing, d ? d->t.wtrl : 0);
+    set_u(w->lbl_rdwr, timing, d ? d->t.rdwr : 0);
+    set_u(w->lbl_wrrd, timing, d ? d->t.wrrd : 0);
+    set_u(w->lbl_rdrd_sc, timing, d ? d->t.rdrd_sc : 0);
+    set_u(w->lbl_rdrd_sd, timing, d ? d->t.rdrd_sd : 0);
+    set_u(w->lbl_rdrd_dd, timing, d ? d->t.rdrd_dd : 0);
+    set_u(w->lbl_wrwr_sc, timing, d ? d->t.wrwr_sc : 0);
+    set_u(w->lbl_wrwr_sd, timing, d ? d->t.wrwr_sd : 0);
+    set_u(w->lbl_wrwr_dd, timing, d ? d->t.wrwr_dd : 0);
+    set_u(w->lbl_refi, timing, d ? d->t.refi : 0);
+    set_f(w->lbl_trefi_ns, timing, d ? d->t.trefi_ns : 0);
+    set_u(w->lbl_wrpre, timing, d ? d->t.wrpre : 0);
+    set_u(w->lbl_rdpre, timing, d ? d->t.rdpre : 0);
 
     /* Tertiary timings */
-    set_u(w->lbl_rdrd_scl, d, d ? d->t.rdrd_scl : 0);
-    set_u(w->lbl_wrwr_scl, d, d ? d->t.wrwr_scl : 0);
-    set_u(w->lbl_cke, d, d ? d->t.cke : 0);
-    set_u(w->lbl_xp, d, d ? d->t.xp : 0);
-    set_u(w->lbl_trc_page, d, d ? d->t.trc_page : 0);
-    set_u(w->lbl_mod, d, d ? d->t.mod : 0);
-    set_u(w->lbl_mod_pda, d, d ? d->t.mod_pda : 0);
-    set_u(w->lbl_mrd, d, d ? d->t.mrd : 0);
-    set_u(w->lbl_mrd_pda, d, d ? d->t.mrd_pda : 0);
-    set_u(w->lbl_stag, d, d ? d->t.stag : 0);
-    set_u(w->lbl_stag_sb, d, d ? d->t.stag_sb : 0);
-    set_u(w->lbl_phy_wrl, d, d ? d->t.phy_wrl : 0);
-    set_u(w->lbl_phy_rdl, d, d ? d->t.phy_rdl : 0);
-    set_u(w->lbl_phy_wrd, d, d ? d->t.phy_wrd : 0);
+    set_u(w->lbl_rdrd_scl, timing, d ? d->t.rdrd_scl : 0);
+    set_u(w->lbl_wrwr_scl, timing, d ? d->t.wrwr_scl : 0);
+    set_u(w->lbl_cke, timing, d ? d->t.cke : 0);
+    set_u(w->lbl_xp, timing, d ? d->t.xp : 0);
+    set_u(w->lbl_trc_page, timing, d ? d->t.trc_page : 0);
+    set_u(w->lbl_mod, timing, d ? d->t.mod : 0);
+    set_u(w->lbl_mod_pda, timing, d ? d->t.mod_pda : 0);
+    set_u(w->lbl_mrd, timing, d ? d->t.mrd : 0);
+    set_u(w->lbl_mrd_pda, timing, d ? d->t.mrd_pda : 0);
+    set_u(w->lbl_stag, timing, d ? d->t.stag : 0);
+    set_u(w->lbl_stag_sb, timing, d ? d->t.stag_sb : 0);
+    set_u(w->lbl_phy_wrl, timing, d ? d->t.phy_wrl : 0);
+    set_u(w->lbl_phy_rdl, timing, d ? d->t.phy_rdl : 0);
+    set_u(w->lbl_phy_wrd, timing, d ? d->t.phy_wrd : 0);
 
     /* Extended timings */
-    set_u(w->lbl_rp_pb, d, d ? d->rp_pb : 0);
-    set_u(w->lbl_rc_pb, d, d ? d->rc_pb : 0);
-    set_u(w->lbl_ppd, d, d ? d->ppd : 0);
-    set_u(w->lbl_mw, d, d ? d->mw : 0);
-    set_u(w->lbl_rdpost, d, d ? d->rdpost : 0);
-    set_u(w->lbl_wrpost, d, d ? d->wrpost : 0);
-    set_u(w->lbl_rdrd_ban, d, d ? d->rdrd_ban : 0);
-    set_u(w->lbl_wrwr_ban, d, d ? d->wrwr_ban : 0);
-    set_u(w->lbl_dllk, d, d ? d->dllk : 0);
-    set_u(w->lbl_xs, d, d ? d->xs : 0);
-    set_u(w->lbl_mrri, d, d ? d->mrri : 0);
-    set_u(w->lbl_mrr, d, d ? d->mrr : 0);
-    set_u(w->lbl_mrw, d, d ? d->mrw : 0);
-    set_u(w->lbl_ctrl_switch, d, d ? d->ctrl_switch_clks : 0);
-    set_u(w->lbl_csh, d, d ? d->csh : 0);
-    set_u(w->lbl_cacsh, d, d ? d->cacsh : 0);
-    set_u(w->lbl_srx2srx, d, d ? d->srx2srx : 0);
-    set_u(w->lbl_stab, d, d ? d->tstab : 0);
-    set_u(w->lbl_zqcs, d, d ? d->tzqcs : 0);
-    set_u(w->lbl_zqoper, d, d ? d->tzq_oper_cal : 0);
-    set_u(w->lbl_zqcs_int, d, d ? d->zqcs_interval : 0);
+    set_u(w->lbl_rp_pb, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->rp_pb : 0);
+    set_u(w->lbl_rc_pb, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->rc_pb : 0);
+    set_u(w->lbl_ppd, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->ppd : 0);
+    set_u(w->lbl_mw, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->mw : 0);
+    set_u(w->lbl_rdpost, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->rdpost : 0);
+    set_u(w->lbl_wrpost, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->wrpost : 0);
+    set_u(w->lbl_rdrd_ban, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->rdrd_ban : 0);
+    set_u(w->lbl_wrwr_ban, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->wrwr_ban : 0);
+    set_u(w->lbl_dllk, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->dllk : 0);
+    set_u(w->lbl_xs, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->xs : 0);
+    set_u(w->lbl_mrri, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->mrri : 0);
+    set_u(w->lbl_mrr, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->mrr : 0);
+    set_u(w->lbl_mrw, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->mrw : 0);
+    set_u(w->lbl_ctrl_switch, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->ctrl_switch_clks : 0);
+    set_u(w->lbl_csh, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->csh : 0);
+    set_u(w->lbl_cacsh, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->cacsh : 0);
+    set_u(w->lbl_srx2srx, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->srx2srx : 0);
+    set_u(w->lbl_stab, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->tstab : 0);
+    set_u(w->lbl_zqcs, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->tzqcs : 0);
+    set_u(w->lbl_zqoper, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->tzq_oper_cal : 0);
+    set_u(w->lbl_zqcs_int, (d && d->is_ddr5 && d->has_config) ? d : NULL, d ? d->zqcs_interval : 0);
 
     /* Controller config */
     if (d && d->has_ranks) {
@@ -1402,27 +1413,28 @@ static void refresh_ui(app_widgets_t *w)
     } else {
         set_label_text(w->lbl_channel_ranks, "N/A");
     }
-    if (d && d->ratio > 0.0f)
+    const dram_channel_t *config = d && d->has_config ? d : NULL;
+    if (timing && d->ratio > 0.0f)
         set_label_fmt(w->lbl_memclk_ratio, "%.2f (%.0f MT/s)",
                       (double)d->ratio, (double)d->t.frequency_hint_mhz);
     else
         set_label_text(w->lbl_memclk_ratio, "N/A");
-    set_s(w->lbl_refresh_mode, d, d ? d->refresh_mode : NULL);
-    set_u(w->lbl_fgr, d, d ? d->fgr : 0);
-    set_b(w->lbl_bgs, d, d ? d->bgs : false);
-    set_b(w->lbl_bgs_alt, d, d ? d->bgs_alt : false);
-    set_b(w->lbl_bank_group_en, d, d ? d->bank_group_en : false);
-    set_b(w->lbl_ecc, d, d ? d->ecc_enabled : false);
-    set_s(w->lbl_burst_length, d, d ? d->burst_length : NULL);
-    set_s(w->lbl_burst_ctrl, d, d ? d->burst_ctrl : NULL);
-    set_s(w->lbl_pd_mode, d, d ? d->power_down_mode : NULL);
-    set_b(w->lbl_aggr_pd, d, d ? d->aggressive_power_down : false);
-    set_b(w->lbl_odts, d, d ? d->odts_en : false);
-    set_u(w->lbl_odts_int, d, d ? d->odts_read_interval : 0);
-    set_b(w->lbl_uclk_gt_fclk, d, d ? d->uclk_gt_fclk != 0 : false);
-    set_s(w->lbl_wck_ratio, d, d ? d->wck_ck_ratio : NULL);
-    set_s(w->lbl_nitro, d, d ? d->nitro_rx_tx_ctrl : NULL);
-    set_s(w->lbl_nitro_mode, d, d ? d->nitro_dly_mode : NULL);
+    set_s(w->lbl_refresh_mode, config, d ? d->refresh_mode : NULL);
+    set_u(w->lbl_fgr, (config && d->is_ddr5) ? config : NULL, d ? d->fgr : 0);
+    set_b(w->lbl_bgs, config, d ? d->bgs : false);
+    set_b(w->lbl_bgs_alt, config, d ? d->bgs_alt : false);
+    set_b(w->lbl_bank_group_en, config, d ? d->bank_group_en : false);
+    set_b(w->lbl_ecc, (config && d->is_ddr5) ? config : NULL, d ? d->ecc_enabled : false);
+    set_s(w->lbl_burst_length, config, d ? d->burst_length : NULL);
+    set_s(w->lbl_burst_ctrl, config, d ? d->burst_ctrl : NULL);
+    set_s(w->lbl_pd_mode, config, d ? d->power_down_mode : NULL);
+    set_b(w->lbl_aggr_pd, config, d ? d->aggressive_power_down : false);
+    set_b(w->lbl_odts, (config && d->is_ddr5) ? config : NULL, d ? d->odts_en : false);
+    set_u(w->lbl_odts_int, (config && d->is_ddr5) ? config : NULL, d ? d->odts_read_interval : 0);
+    set_b(w->lbl_uclk_gt_fclk, config, d ? d->uclk_gt_fclk != 0 : false);
+    set_s(w->lbl_wck_ratio, (config && d->is_ddr5) ? config : NULL, d ? d->wck_ck_ratio : NULL);
+    set_s(w->lbl_nitro, (config && d->is_ddr5) ? config : NULL, d ? d->nitro_rx_tx_ctrl : NULL);
+    set_s(w->lbl_nitro_mode, (config && d->is_ddr5) ? config : NULL, d ? d->nitro_dly_mode : NULL);
 
     /* Electrical (AOD) — raw codes decoded to impedances in dram_decode.c */
     {
@@ -1491,11 +1503,11 @@ static void refresh_ui(app_widgets_t *w)
         if (cnt > MAX_CORES) cnt = MAX_CORES;
         for (int i = 0; i < MAX_CORES; i++) {
             gboolean row = (i < cnt);
-            GtkWidget *cells[8] = { w->lbl_core_volt_lbl[i], w->lbl_core_t[i],
+            GtkWidget *cells[9] = { w->lbl_core_volt_lbl[i], w->lbl_core_t[i],
                                     w->lbl_core_load[i],     w->lbl_core_freq[i],
                                     w->lbl_core_volt[i],     w->lbl_core_pw[i],
-                                    w->lbl_core_c0[i],       w->lbl_core_cc6[i] };
-            for (int c = 0; c < 8; c++) gtk_widget_set_visible(cells[c], row);
+                                    w->lbl_core_c0[i],       w->lbl_core_cc1[i], w->lbl_core_cc6[i] };
+            for (int c = 0; c < 9; c++) gtk_widget_set_visible(cells[c], row);
             if (!row) continue;
             if (i < m->core_temps_count && m->core_temps_c[i] > 0.0f)
                 set_label_fmt(w->lbl_core_t[i], "%.1f\xC2\xB0""C",
@@ -1527,13 +1539,18 @@ static void refresh_ui(app_widgets_t *w)
                 set_label_fmt(w->lbl_core_pw[i], "%.2fW", (double)m->core_power_w[i]);
             else
                 set_label_text(w->lbl_core_pw[i], "N/A");
-            if (i < m->core_res_count) {
+            if (i < m->core_c0_count && isfinite(m->core_c0_pct[i]))
                 set_label_fmt(w->lbl_core_c0[i], "%.0f%%", (double)m->core_c0_pct[i]);
-                set_label_fmt(w->lbl_core_cc6[i], "%.0f%%", (double)m->core_cc6_pct[i]);
-            } else {
+            else
                 set_label_text(w->lbl_core_c0[i], "N/A");
+            if (i < m->core_cc1_count && isfinite(m->core_cc1_pct[i]))
+                set_label_fmt(w->lbl_core_cc1[i], "%.0f%%", (double)m->core_cc1_pct[i]);
+            else
+                set_label_text(w->lbl_core_cc1[i], "N/A");
+            if (i < m->core_cc6_count && isfinite(m->core_cc6_pct[i]))
+                set_label_fmt(w->lbl_core_cc6[i], "%.0f%%", (double)m->core_cc6_pct[i]);
+            else
                 set_label_text(w->lbl_core_cc6[i], "N/A");
-            }
         }
     }
 
@@ -1653,7 +1670,6 @@ static void refresh_ui(app_widgets_t *w)
 /* Timer callback */
 static gboolean on_refresh(gpointer user_data)
 {
-    setlocale(LC_NUMERIC, "C");
     app_widgets_t *w = (app_widgets_t *)user_data;
     refresh_ui(w);
     return G_SOURCE_CONTINUE;
@@ -1738,7 +1754,11 @@ static void on_bench_run(GtkButton *btn, gpointer user_data)
     set_label_text(w->lbl_bench_status, "Running…");
 
     bench_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_bench_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        return;
+    }
     job->w = w;
     memset(&job->results, 0, sizeof(job->results));
     g_thread_unref(g_thread_new("bench", bench_thread, job));
@@ -1790,7 +1810,12 @@ static void on_pi_run(GtkButton *btn, gpointer user_data)
     if (sel >= G_N_ELEMENTS(digit_counts)) sel = 0;
 
     pi_job_t *job = malloc(sizeof(*job));
-    if (!job) return;
+    if (!job) {
+        set_label_text(w->lbl_pi_status, "Out of memory");
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), TRUE);
+        gtk_widget_set_sensitive(w->combo_pi_digits, TRUE);
+        return;
+    }
     job->w        = w;
     job->n_digits = digit_counts[sel];
     memset(&job->results, 0, sizeof(job->results));
@@ -1912,10 +1937,29 @@ static void on_module_changed(GtkDropDown *dropdown, GParamSpec *pspec, gpointer
 
 static app_widgets_t s_widgets;
 
+static guint s_refresh_id = 0;
+
+static void on_window_destroy(GtkWidget *win, gpointer user_data)
+{
+    (void)win; (void)user_data;
+    if (s_refresh_id) {
+        g_source_remove(s_refresh_id);
+        s_refresh_id = 0;
+    }
+    s_widgets.window = NULL;
+}
+
 static void on_activate(GtkApplication *app, gpointer user_data)
 {
     (void)user_data;
     app_widgets_t *w = &s_widgets;
+
+    /* A second activation (e.g. launching again while running) must not
+     * wipe the live widget state or add a second refresh timer. */
+    if (w->window) {
+        gtk_window_present(GTK_WINDOW(w->window));
+        return;
+    }
     memset(w, 0, sizeof(*w));
     w->selected_module = 0;
 
@@ -1926,11 +1970,12 @@ static void on_activate(GtkApplication *app, gpointer user_data)
 
     /* Undo the font-DPI doubling that occurs when elevated on Wayland */
     fix_elevated_wayland_dpi();
+    prefer_dark_theme();
 
     /* Window */
     w->window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(w->window), "TuxTimings");
-    gtk_window_set_default_size(GTK_WINDOW(w->window), 760, 820);
+    gtk_window_set_default_size(GTK_WINDOW(w->window), 800, 830);
     gtk_window_set_resizable(GTK_WINDOW(w->window), TRUE);
     gtk_widget_set_size_request(GTK_WIDGET(w->window), 640, 640);
 
@@ -1963,6 +2008,7 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     GtkWidget *btn_debug = gtk_button_new_with_label("Debug");
     g_signal_connect(btn_debug, "clicked", G_CALLBACK(on_debug_dump), w->window);
     gtk_box_append(GTK_BOX(header_top), btn_debug);
+
     gtk_box_append(GTK_BOX(header), header_top);
 
     w->lbl_codename = make_label("", "header-muted");
@@ -2006,7 +2052,6 @@ static void on_activate(GtkApplication *app, gpointer user_data)
 
     /* SPD lives in the RAM tab's second row (Timings | Config/Electrical | SPD) */
 
-
     gtk_box_append(GTK_BOX(main_box), notebook);
     GtkWidget *legend = make_label("* Unverified legacy PM table mapping.", "footer-muted");
     gtk_label_set_wrap(GTK_LABEL(legend), TRUE);
@@ -2016,9 +2061,8 @@ static void on_activate(GtkApplication *app, gpointer user_data)
     refresh_ui(w);
 
     /* 1-second refresh timer */
-    g_timeout_add(1000, on_refresh, w);
-
-
+    g_signal_connect(w->window, "destroy", G_CALLBACK(on_window_destroy), NULL);
+    s_refresh_id = g_timeout_add(1000, on_refresh, w);
 
     gtk_window_present(GTK_WINDOW(w->window));
 }

@@ -93,6 +93,7 @@ typedef struct {
     float core_c0_pct[MAX_CORES];
     float core_cc1_pct[MAX_CORES];
     float core_cc6_pct[MAX_CORES];   int core_res_count;
+    int core_c0_count, core_cc1_count, core_cc6_count;
     float core_usage_pct[MAX_CORES];
     float core_usage_threads[MAX_CORES][2];
     unsigned char core_usage_thread_count[MAX_CORES];

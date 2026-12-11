@@ -16,6 +16,7 @@
 #include <glob.h>
 #include <math.h>
 #include <errno.h>
+#include <signal.h>
 
 #define SMU_PATH "/sys/kernel/ryzen_smu_drv"
 
@@ -44,7 +45,8 @@ static void pm_dump_emit(void *ctx, const char *fmt, ...)
 static int load_module(const char *module, const char *parameter)
 {
     const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
-                     access("/sbin/modprobe", X_OK) == 0 ? "/sbin/modprobe" : NULL;
+                     access("/sbin/modprobe", X_OK) == 0 ? "/sbin/modprobe" :
+                     access("/usr/sbin/modprobe", X_OK) == 0 ? "/usr/sbin/modprobe" : NULL;
     if (!mp) return 0;
     pid_t pid = fork();
     if (pid < 0) return 0;
@@ -82,9 +84,11 @@ static int parse_force_id(const char *value, char *out, size_t outsz)
 /* ── Cached static data ─────────────────────────────────────────────── */
 static int  s_cached_static = 0;
 static int  s_physical_cores = -1;
-static int  s_loaded_aod_voltages = 0;
-static int  s_loaded_ryzen_smu    = 0;
-static int  s_loaded_tuxbench     = 0;
+/* Set only for modules this process loaded itself; backend_cleanup()
+ * unloads exactly these. volatile sig_atomic_t: read from signal handler. */
+static volatile sig_atomic_t s_loaded_aod_voltages = 0;
+static volatile sig_atomic_t s_loaded_ryzen_smu    = 0;
+static volatile sig_atomic_t s_loaded_tuxbench     = 0;
 static char s_processor_name[STR_LEN];
 static char s_board_product[STR_LEN];
 static char s_bios_version[STR_LEN];
@@ -189,23 +193,31 @@ static void parse_dmidecode_processor(void)
     free(out);
 }
 
+/* Run "dmidecode -s <keyword>" and store the first non-comment line.
+ * dmidecode prints "# No SMBIOS nor DMI entry point found..." and similar
+ * diagnostics as '#' lines; those must not be shown as data. */
+static void dmi_string(const char *keyword, char *buf, size_t sz)
+{
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "dmidecode -s %s 2>/dev/null", keyword);
+    buf[0] = '\0';
+    char *out = run_command(cmd);
+    if (!out) return;
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        while (*line == ' ' || *line == '\t') line++;
+        if (*line == '\0' || *line == '#') continue;
+        snprintf(buf, sz, "%s", line);
+        break;
+    }
+    free(out);
+}
+
 static void parse_dmidecode_board(void)
 {
-    char *out = run_command("dmidecode -s baseboard-product-name");
-    if (out) { snprintf(s_board_product, STR_LEN, "%s", out); free(out); }
-    /* trim trailing newline */
-    char *nl = strchr(s_board_product, '\n');
-    if (nl) *nl = '\0';
-
-    out = run_command("dmidecode -s bios-version");
-    if (out) { snprintf(s_bios_version, STR_LEN, "%s", out); free(out); }
-    nl = strchr(s_bios_version, '\n');
-    if (nl) *nl = '\0';
-
-    out = run_command("dmidecode -s bios-release-date");
-    if (out) { snprintf(s_bios_date, STR_SHORT, "%s", out); free(out); }
-    nl = strchr(s_bios_date, '\n');
-    if (nl) *nl = '\0';
+    dmi_string("baseboard-product-name", s_board_product, sizeof(s_board_product));
+    dmi_string("bios-version",           s_bios_version,  sizeof(s_bios_version));
+    dmi_string("bios-release-date",      s_bios_date,     sizeof(s_bios_date));
 }
 
 static uint64_t parse_capacity(const char *val)
@@ -496,7 +508,8 @@ static void read_total_memory(char *buf, size_t sz)
 static mem_type_t mem_type_for_codename(int idx)
 {
     switch (idx) {
-    case 20: case 21: case 22: case 23: case 24: return MEM_DDR5;
+    case 20: case 23: return MEM_DDR5;   /* Raphael, Granite Ridge (AM5) */
+    case 21: case 22: case 24: return MEM_DDR5;
     case 2: case 3: case 7: case 8: case 14: case 16: case 17:
     case 4: case 9: case 10: case 12: case 18: case 19:
         return MEM_DDR4;
@@ -645,14 +658,19 @@ static void apply_per_core_temps_hwmon(smu_metrics_t *m)
 
 /* ── SPD5118 DIMM temps ─────────────────────────────────────────────── */
 
+/* SPD hub sensors (spd5118) live at I2C address 0x50 + slot. readdir() on
+ * /sys/class/hwmon returns entries in hash order, so collect them with their
+ * (bus, address) key and sort, giving temperatures in DIMM slot order. */
 static void read_spd_temps(smu_metrics_t *m)
 {
-    /* Try hwmon entries named spd5118 */
+    struct { uint32_t key; float c; } found[16];
+    int nfound = 0;
+
+    m->spd_temps_count = 0;
     DIR *hwmon = opendir("/sys/class/hwmon");
     if (!hwmon) return;
     struct dirent *ent;
-    m->spd_temps_count = 0;
-    while ((ent = readdir(hwmon)) && m->spd_temps_count < MAX_MODULES) {
+    while ((ent = readdir(hwmon)) && nfound < 16) {
         if (ent->d_name[0] == '.') continue;
         char namepath[640], name[64];
         snprintf(namepath, sizeof(namepath), "/sys/class/hwmon/%s/name", ent->d_name);
@@ -666,13 +684,38 @@ static void read_spd_temps(smu_metrics_t *m)
 
         char tpath[640];
         snprintf(tpath, sizeof(tpath), "/sys/class/hwmon/%s/temp1_input", ent->d_name);
+        if (!file_exists(tpath)) continue;
         int raw = read_int_file(tpath);
-        if (raw == 0) continue;
+        if (raw == 0) continue;     /* read failed (e.g. device suspended) */
         float c = raw / 1000.0f;
-        if (c >= 0.0f && c <= 150.0f)
-            m->spd_temps_c[m->spd_temps_count++] = c;
+        if (c < 0.0f || c > 150.0f) continue;
+
+        /* device -> .../i2c-<bus>/<bus>-<addr hex> */
+        char devpath[640], target[640];
+        uint32_t key = 0xFFFFFFFFu;
+        snprintf(devpath, sizeof(devpath), "/sys/class/hwmon/%s/device", ent->d_name);
+        ssize_t tl = readlink(devpath, target, sizeof(target) - 1);
+        if (tl > 0) {
+            target[tl] = '\0';
+            const char *base = strrchr(target, '/');
+            unsigned bus, addr;
+            if (base && sscanf(base + 1, "%u-%x", &bus, &addr) == 2)
+                key = (bus << 16) | (addr & 0xFFFF);
+        }
+        found[nfound].key = key;
+        found[nfound].c = c;
+        nfound++;
     }
     closedir(hwmon);
+
+    for (int i = 1; i < nfound; i++) {
+        __typeof__(found[0]) v = found[i];
+        int j = i - 1;
+        while (j >= 0 && found[j].key > v.key) { found[j + 1] = found[j]; j--; }
+        found[j + 1] = v;
+    }
+    for (int i = 0; i < nfound && m->spd_temps_count < MAX_MODULES; i++)
+        m->spd_temps_c[m->spd_temps_count++] = found[i].c;
 }
 
 /* ── Fan names from lm-sensors config (optional) ──────────────────────
@@ -940,6 +983,10 @@ static void read_core_freq(smu_metrics_t *m)
     for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
         char path[256];
         snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+        if (!file_exists(path)) {
+            /* An offline CPU has no cpufreq entry. */
+            continue;
+        }
         int khz = read_int_file(path);
         if (khz > 0) { freq[cpu] = khz / 1000.0f; valid[cpu] = true; }
     }
@@ -1511,6 +1558,7 @@ void backend_read_summary(system_summary_t *out)
     /* Modules (cached) */
     out->module_count = s_module_count;
     memcpy(out->modules, s_modules, s_module_count * sizeof(memory_module_t));
+
     /* PM table → metrics */
     float *pm_floats = NULL;
     int pm_count = 0;
@@ -1586,17 +1634,11 @@ void backend_read_summary(system_summary_t *out)
         if (s_modules[i].clock_speed_mhz > max_cfg)
             max_cfg = s_modules[i].clock_speed_mhz;
     }
-    if (out->memory.type == MEM_DDR4) {
-        /* For DDR4, prefer SMN-derived effective MT/s; fall back to dmidecode. */
-        if (mem_freq <= 0.0f && max_cfg > 0)
-            mem_freq = (float)max_cfg;
-    } else {
-        /* Non-DDR4: prefer timing-derived hint, else fall back to MCLK MHz. */
-        if (mem_freq == 0 && out->metrics.mclk_mhz > 0)
-            mem_freq = out->metrics.mclk_mhz;
-        else if (mem_freq <= 0.0f && max_cfg > 0)
-            mem_freq = (float)max_cfg;
-    }
+    if (mem_freq <= 0.0f && max_cfg > 0)
+        mem_freq = (float)max_cfg;
+    if (mem_freq <= 0.0f && out->memory.type != MEM_DDR4 &&
+        out->metrics.mclk_mhz > 0)
+        mem_freq = 2.0f * out->metrics.mclk_mhz;
     out->memory.frequency = mem_freq;
     read_total_memory(out->memory.total_capacity, sizeof(out->memory.total_capacity));
 
@@ -1630,9 +1672,10 @@ static void rmmod_module(const char *rm, const char *module)
 
 void backend_cleanup(void)
 {
+    dram_smn_close();
     const char *rm = access("/usr/bin/rmmod", X_OK) == 0 ? "/usr/bin/rmmod" :
                      access("/sbin/rmmod",    X_OK) == 0 ? "/sbin/rmmod"    :
-                                                           "/usr/bin/rmmod";
+                                                           "/usr/sbin/rmmod";
 
     /* Use fork+execl: safe from both normal exit and signal handlers.
      * system()/popen() are not async-signal-safe and silently fail in signals. */

@@ -23,6 +23,7 @@
 #include <sys/mman.h>
 #include <immintrin.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <sched.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -63,12 +64,16 @@ static void *bench_alloc(size_t bytes)
             madvise(p, bytes, MADV_HUGEPAGE);
             return p;
         }
+        /* No heap fallback: bench_free() decides munmap vs free by size,
+         * so a large buffer must always come from mmap. */
+        return NULL;
     }
     return aligned_alloc(64, (bytes + 63) & ~(size_t)63);
 }
 
 static void bench_free(void *p, size_t bytes)
 {
+    if (!p) return;
     if (bytes >= HUGEPAGE_THRESH)
         munmap(p, bytes);
     else
@@ -255,6 +260,7 @@ typedef struct {
     size_t             n;          /* uint64_t elements for this thread   */
     int                cpu;        /* logical CPU to pin to               */
     bw_op_t            op;         /* operation to perform each pass      */
+    sem_t             *gate;       /* posted once all threads exist       */
     pthread_barrier_t *bar_start;  /* barrier: main releases workers      */
     pthread_barrier_t *bar_end;    /* barrier: workers signal done        */
 } bw_arg_t;
@@ -637,6 +643,12 @@ static void *bw_worker(void *varg)
     CPU_SET(a->cpu, &cs);
     pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs);
 
+    /* Barriers are only initialised once every worker was created; a
+     * worker released with OP_EXIT before that never touches them. */
+    sem_wait(a->gate);
+    if (a->op == OP_EXIT)
+        return NULL;
+
     for (;;) {
         pthread_barrier_wait(a->bar_start);
 
@@ -1009,10 +1021,10 @@ static int bench_run_kernel(bench_results_t *out)
     out->lat_l3_ns   = (double)req.lat_l3_ps   / 1000.0;
     out->lat_dram_ns = (double)req.lat_dram_ps  / 1000.0;
 
-    /* convert KB/s → MB/s */
-    out->bw_read_mbs  = (double)req.bw_read_kbs  / 1024.0;
-    out->bw_write_mbs = (double)req.bw_write_kbs / 1024.0;
-    out->bw_copy_mbs  = (double)req.bw_copy_kbs  / 1024.0;
+    /* kernel reports KiB/s; the userspace path reports MB/s (1e6 B/s) */
+    out->bw_read_mbs  = (double)req.bw_read_kbs  * 1024.0 / 1e6;
+    out->bw_write_mbs = (double)req.bw_write_kbs * 1024.0 / 1e6;
+    out->bw_copy_mbs  = (double)req.bw_copy_kbs  * 1024.0 / 1e6;
 
     return 1;
 }
@@ -1073,15 +1085,18 @@ void bench_run(bench_results_t *out)
     memset(evict, 0xEF, dram_sz * 2);
 
     pthread_barrier_t bar_start, bar_end;
-    /* nthreads workers + 1 main */
-    pthread_barrier_init(&bar_start, NULL, (unsigned)(nthreads + 1));
-    pthread_barrier_init(&bar_end,   NULL, (unsigned)(nthreads + 1));
+    sem_t gate;
+    sem_init(&gate, 0, 0);
 
     bw_arg_t  args[MAX_THREADS];
     pthread_t tids[MAX_THREADS];
 
     size_t total_n  = dram_sz / sizeof(uint64_t);
-    size_t chunk_n  = total_n / (size_t)nthreads;
+    /* Keep every chunk 64-byte aligned: the non-temporal store paths
+     * (_mm256/_mm512_stream_*) fault on misaligned addresses. With e.g.
+     * 12 threads an unrounded chunk starts 40 bytes off alignment. */
+    size_t chunk_n  = (total_n / (size_t)nthreads) & ~(size_t)7;
+    int    started  = 0;
 
     for (int t = 0; t < nthreads; t++) {
         size_t off     = (size_t)t * chunk_n;
@@ -1092,10 +1107,31 @@ void bench_run(bench_results_t *out)
         args[t].n         = this_n;
         args[t].cpu       = cpu_list[t];
         args[t].op        = OP_READ;
+        args[t].gate      = &gate;
         args[t].bar_start = &bar_start;
         args[t].bar_end   = &bar_end;
-        pthread_create(&tids[t], NULL, bw_worker, &args[t]);
+        if (pthread_create(&tids[t], NULL, bw_worker, &args[t]) != 0)
+            break;
+        started++;
     }
+
+    if (started < nthreads) {
+        /* Could not start every worker: release the ones that exist with
+         * OP_EXIT (before any barrier is used) and report no result. */
+        for (int t = 0; t < started; t++) args[t].op = OP_EXIT;
+        for (int t = 0; t < started; t++) sem_post(&gate);
+        for (int t = 0; t < started; t++) pthread_join(tids[t], NULL);
+        sem_destroy(&gate);
+        bench_free(buf_a, dram_sz);
+        bench_free(buf_b, dram_sz);
+        bench_free(evict, dram_sz * 2);
+        return;
+    }
+
+    /* nthreads workers + 1 main */
+    pthread_barrier_init(&bar_start, NULL, (unsigned)(nthreads + 1));
+    pthread_barrier_init(&bar_end,   NULL, (unsigned)(nthreads + 1));
+    for (int t = 0; t < nthreads; t++) sem_post(&gate);
 
     out->bw_read_mbs  = run_bw_passes(args, nthreads, &bar_start, &bar_end,
                                        OP_READ,  dram_sz, 1,
@@ -1114,6 +1150,7 @@ void bench_run(bench_results_t *out)
 
     pthread_barrier_destroy(&bar_start);
     pthread_barrier_destroy(&bar_end);
+    sem_destroy(&gate);
 
     bench_free(buf_a, dram_sz);
     bench_free(buf_b, dram_sz);

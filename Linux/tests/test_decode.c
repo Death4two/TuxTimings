@@ -145,6 +145,37 @@ static void test_absent_channel(void)
     umc_regs_decode(&raw, true, &d);
     EXPECT(!d.present, "channel must be absent");
     EXPECT(!d.has_config, "no config decoded for absent channel");
+
+    memset(&d, 0, sizeof(d));
+    raw.enabled = 0;
+    raw.dimm0_config = UINT32_MAX;
+    raw.dimm1_config = UINT32_MAX;
+    umc_regs_decode(&raw, true, &d);
+    EXPECT(!d.present && !d.has_dimm[0] && !d.has_dimm[1],
+           "all-ones DIMM sentinel is not presence");
+    memset(&d, 0, sizeof(d));
+    raw.enabled = UINT32_MAX;
+    raw.dimm0_config = 1;
+    umc_regs_decode(&raw, true, &d);
+    EXPECT(!d.present, "all-ones UMC enable sentinel is invalid");
+}
+
+static void test_partial_umc_config(void)
+{
+    umc_raw_regs_t raw = {0};
+    dram_channel_t d = {0};
+    raw.dimm0_config = 1;
+    raw.reg284 = UINT32_MAX;
+    umc_regs_decode(&raw, true, &d);
+    EXPECT(d.present && d.has_dimm[0], "optional Nitro failure preserves DIMM presence");
+    EXPECT(!d.has_config, "invalid DDR5 config not presented as valid");
+    memset(&d, 0, sizeof(d));
+    umc_regs_decode(&raw, false, &d);
+    EXPECT(d.present && d.has_config, "DDR5-only failure irrelevant on DDR4");
+    memset(&d, 0, sizeof(d));
+    raw.rank0_mask[0] = UINT32_MAX;
+    umc_regs_decode(&raw, true, &d);
+    EXPECT(d.present && !d.has_ranks, "unknown rank not mistaken for absent DIMM");
 }
 
 static void test_bgs_sentinel(void)
@@ -337,6 +368,9 @@ static void test_pm_gnr620205_golden(void)
            "CCD1 local temperature");
     EXPECT(m.core_res_count == 16, "residency count %d", m.core_res_count);
     for (int i = 0; i < 16; i++) {
+        EXPECT(m.core_c0_pct[i] == t[381+i], "GNR C0 lane %d",i);
+        EXPECT(m.core_cc1_pct[i] == t[397+i], "GNR CC1 lane %d",i);
+        EXPECT(m.core_cc6_pct[i] == t[413+i], "GNR CC6 lane %d",i);
         float sum = m.core_c0_pct[i] + m.core_cc1_pct[i] + m.core_cc6_pct[i];
         EXPECT(sum > 94.0f && sum < 106.0f, "core %d residency sum %.2f", i, sum);
     }
@@ -397,16 +431,24 @@ static void test_pm_gnr620105_single(void)
         t[317 + i] = 40.0f + i;          /* temp     */
         t[325 + i] = 3.6f + 0.05f * i;   /* clock    */
         t[333 + i] = 0.2f + 0.05f * i;   /* power    */
-        t[341 + i] = 1.0f;               /* C0 — conflicted: must NOT decode */
-        t[349 + i] = 1.0f;               /* CC1 — conflicted */
-        t[357 + i] = 98.0f;              /* CC6 — conflicted */
+        t[341 + i] = 8.0f;               /* C0 */
+        t[349 + i] = 92.0f;              /* documented complement */
+        t[357 + i] = 16.0f;              /* provisional overlapping block */
     }
     const pm_layout_t *L = pm_table_decode(0x620105, t, 457, 8, &m, &refused);
     EXPECT(L != NULL && refused == 0, "single-CCD layout + fused check");
     EXPECT(m.core_voltages_count == 8, "X3D volt count %d", m.core_voltages_count);
     EXPECT(fabsf(m.core_voltages[0] - 0.88f) < 0.005f, "X3D volt base must be 309");
     EXPECT(fabsf(m.core_power_w[1] - 0.25f) < 0.005f, "X3D power base 333");
-    EXPECT(m.core_res_count == 0, "residency CONFLICTED must stay undecoded");
+    EXPECT(m.core_res_count == 8 && m.core_c0_count == 8 && m.core_cc1_count == 8,
+           "9800X3D documented residency extent");
+    EXPECT(m.core_cc6_count == 0, "provisional CC6 must stay unavailable");
+    EXPECT(m.core_c0_pct[0] == 8.0f && m.core_cc1_pct[0] == 92.0f,
+           "9800X3D exact C0 and CC1 lanes");
+    t[341] = NAN;
+    pm_table_read(0x620105, t, 457, 8, &m);
+    EXPECT(isnan(m.core_c0_pct[0]) && m.core_c0_pct[1] == 8.0f,
+           "invalid residency lane is unavailable, not zero percent");
     EXPECT(m.vddp == 0.0f, "VDDP@269 conflicted → N/A");
     EXPECT(m.has_socket_power && fabsf(m.package_power_w - 18.0f) < 0.01f,
            "X3D socket power @20");
@@ -442,7 +484,7 @@ static void test_pm_vermeer_fixture(void)
     EXPECT(L != NULL && refused == 0, "5600X layout accepted on validated fixture");
     EXPECT(m.has_socket_power && fabsf(m.package_power_w - 26.938f) < 0.05f,
            "socket power (RAPL-validated index 1) = %.3f", m.package_power_w);
-    EXPECT(fabsf(m.vid - 1.3747f) < 0.01f, "VID index 10");
+    EXPECT(m.vid == 0.0f, "legacy VID index 10 not trusted");
     EXPECT(fabsf(m.fclk_mhz - 1800.0f) < 1.0f, "FCLK 48");
     EXPECT(!m.has_tctl, "Vermeer tctl must stay unmapped (index 11 is not °C)");
     EXPECT(!m.has_ppt_limit, "Vermeer limits unpublished → N/A");
@@ -596,7 +638,7 @@ static void test_pm_unverified_legacy(void)
     pm_table_read(0x540104, t, 426, 8, &normal);
     pm_table_read_unverified(0x540104, t, 426, &uv);
     EXPECT(normal.ppt_w == 50.0f && uv.ppt_w == 0.0f, "confirmed PPT stays separate");
-    EXPECT(normal.vddp == 0.0f && fabsf(uv.vddp - 1.05f) < 0.001f, "legacy VDDP explicitly unverified");
+    EXPECT(fabsf(normal.vddp - 0.95f) < 0.001f && uv.vddp == 0.0f, "correct Raphael VDDP index 268; reject 269");
     EXPECT(normal.vid == 0.0f && fabsf(uv.vid - 1.2f) < 0.001f, "legacy VID explicitly unverified");
     pm_table_read_unverified(0x540104, t, 100, &uv);
     EXPECT(uv.vddp == 0.0f && uv.vid == 0.0f, "unverified bounds");
@@ -626,7 +668,7 @@ static void test_pm_unverified_legacy(void)
             EXPECT(fabsf(uv.core_voltages[j]-t[v+j]) < 0.001f, "legacy voltage %x lane %d", legacy[k].version,j);
             EXPECT(fabsf(uv.core_temps_c[j]-t[c+j]) < 0.001f, "legacy temperature %x lane %d", legacy[k].version,j);
         }
-        EXPECT(uv.ppt_w == 45.0f && fabsf(uv.vsoc-1.05f)<0.001f && uv.has_iod_hotspot && uv.iod_hotspot_c==40.0f, "legacy scalar %x", legacy[k].version);
+        EXPECT(uv.ppt_w == 0.0f && uv.vsoc==0.0f && !uv.has_iod_hotspot, "legacy scalar %x", legacy[k].version);
         pm_table_read(legacy[k].version, t, 426, n, &normal);
         EXPECT(normal.core_voltages_count == 0 && normal.core_temps_count == 0, "legacy arrays isolated %x", legacy[k].version);
         pm_table_read_unverified(legacy[k].version, t, c+1, &uv);
@@ -635,13 +677,13 @@ static void test_pm_unverified_legacy(void)
     memset(t, 0, sizeof(t));
     t[11]=40.0f; t[44]=1.05f; t[125]=0.95f;
     pm_table_read_unverified(0x240903, t, 426, &uv);
-    EXPECT(uv.has_iod_hotspot && uv.iod_hotspot_c==40.0f && fabsf(uv.vsoc-1.05f)<0.001f && fabsf(uv.vddp-0.95f)<0.001f, "Matisse legacy scalars");
+    EXPECT(!uv.has_iod_hotspot && uv.vsoc==0.0f && uv.vddp==0.0f, "Matisse conflicted scalars excluded");
     memset(t, 0, sizeof(t));
     t[11] = 45.0f;
     pm_table_read(0x540004, t, 426, 16, &normal);
     pm_table_read_unverified(0x540004, t, 426, &uv);
-    EXPECT(!normal.has_iod_hotspot && uv.has_iod_hotspot &&
-           uv.iod_hotspot_c == 45.0f, "Raphael dual-CCD IOD display-only");
+    EXPECT(!normal.has_iod_hotspot && !uv.has_iod_hotspot &&
+           normal.has_tctl, "Raphael index 11 is package temperature, not IOD");
     pm_table_read_unverified(0x540005, t, 426, &uv);
     EXPECT(!uv.has_iod_hotspot, "Raphael IOD fallback is exact-version only");
     pm_table_read_unverified(0x540104, t, 426, &uv);
@@ -660,71 +702,63 @@ static void test_all_legacy_scalar_maps(void)
     {ver, idx, offsetof(smu_metrics_t, field), value, uv, #field}
     static const struct {
         uint32_t version; int index; size_t offset; float value;
-        bool unverified; const char *name;
+        int unverified; const char *name;
     } cases[] = {
         /* VERMEER_380804 */
-        LEGACY_SCALAR(0x380804, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x380804, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380804, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380804, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x380804, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380804, 44, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x380804, 137, vddp, 1.1f, false),
         LEGACY_SCALAR(0x380804, 138, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x380804, 139, vddg_ccd, 1.1f, false),
-        LEGACY_SCALAR(0x380804, 40, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x380804, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x380804, 1, ppt_w, 45.0f, true),
-        LEGACY_SCALAR(0x380804, 29, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x380804, 40, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x380804, 10, vid, 1.1f, true),
+        LEGACY_SCALAR(0x380804, 29, package_power_w, 45.0f, true),
         /* VERMEER_380805 */
-        LEGACY_SCALAR(0x380805, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x380805, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380805, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380805, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x380805, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380805, 44, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x380805, 137, vddp, 1.1f, false),
         LEGACY_SCALAR(0x380805, 138, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x380805, 139, vddg_ccd, 1.1f, false),
-        LEGACY_SCALAR(0x380805, 39, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x380805, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x380805, 1, ppt_w, 45.0f, true),
-        LEGACY_SCALAR(0x380805, 29, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x380805, 39, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x380805, 10, vid, 1.1f, true),
+        LEGACY_SCALAR(0x380805, 29, package_power_w, 45.0f, true),
         /* VERMEER_380904 */
-        LEGACY_SCALAR(0x380904, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x380904, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380904, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380904, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x380904, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380904, 44, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x380904, 137, vddp, 1.1f, false),
         LEGACY_SCALAR(0x380904, 138, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x380904, 139, vddg_ccd, 1.1f, false),
-        LEGACY_SCALAR(0x380904, 40, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x380904, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x380904, 1, ppt_w, 45.0f, true),
-        LEGACY_SCALAR(0x380904, 29, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x380904, 40, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x380904, 10, vid, 1.1f, true),
+        LEGACY_SCALAR(0x380904, 29, package_power_w, 45.0f, true),
         /* VERMEER_380905 */
-        LEGACY_SCALAR(0x380905, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x380905, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380905, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x380905, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x380905, 44, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x380905, 44, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x380905, 137, vddp, 1.1f, false),
         LEGACY_SCALAR(0x380905, 138, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x380905, 139, vddg_ccd, 1.1f, false),
-        LEGACY_SCALAR(0x380905, 39, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x380905, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x380905, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x380905, 39, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x380905, 10, vid, 1.1f, true),
         LEGACY_SCALAR(0x380905, 1, package_power_w, 45.0f, false),
         /* CEZANNE_400005 */
-        LEGACY_SCALAR(0x400005, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x400005, 29, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x400005, 409, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x400005, 410, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x400005, 411, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x400005, 102, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x400005, 102, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x400005, 565, vddp, 1.1f, false),
-        LEGACY_SCALAR(0x400005, 98, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x400005, 28, vid, 1.1f, false),
-        LEGACY_SCALAR(0x400005, 5, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x400005, 38, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x400005, 98, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x400005, 28, vid, 1.1f, true),
+        LEGACY_SCALAR(0x400005, 5, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x400005, 38, package_power_w, 45.0f, true),
         /* RAPHAEL_540104 */
         LEGACY_SCALAR(0x540104, 11, tctl_c, 45.0f, false),
         LEGACY_SCALAR(0x540104, 70, fclk_mhz, 1600.0f, false),
@@ -733,69 +767,67 @@ static void test_all_legacy_scalar_maps(void)
         LEGACY_SCALAR(0x540104, 52, vsoc, 1.1f, false),
         LEGACY_SCALAR(0x540104, 259, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x540104, 261, vddg_ccd, 1.1f, false),
-        LEGACY_SCALAR(0x540104, 269, vddp, 1.1f, true),
-        LEGACY_SCALAR(0x540104, 271, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 268, vddp, 1.1f, false),
+        LEGACY_SCALAR(0x540104, 271, vcore, 1.1f, true),
         LEGACY_SCALAR(0x540104, 275, vid, 1.1f, true),
         LEGACY_SCALAR(0x540104, 3, ppt_w, 45.0f, false),
         /* RAPHAEL_540004 */
-        LEGACY_SCALAR(0x540004, 11, iod_hotspot_c, 45.0f, true),
-        LEGACY_SCALAR(0x540004, 56, vdd_misc, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 11, iod_hotspot_c, 45.0f, 2),
+        LEGACY_SCALAR(0x540004, 56, vdd_misc, 1.1f, true),
         LEGACY_SCALAR(0x540004, 70, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x540004, 74, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x540004, 78, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x540004, 82, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x540004, 82, vsoc, 1.1f, 2),
         LEGACY_SCALAR(0x540004, 259, vddg_iod, 1.1f, false),
         LEGACY_SCALAR(0x540004, 261, vddg_ccd, 1.1f, false),
         LEGACY_SCALAR(0x540004, 268, vddp, 1.1f, false),
-        LEGACY_SCALAR(0x540004, 271, vcore, 1.1f, false),
+        LEGACY_SCALAR(0x540004, 271, vcore, 1.1f, true),
         LEGACY_SCALAR(0x540004, 275, vid, 1.1f, true),
-        LEGACY_SCALAR(0x540004, 3, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x540004, 3, ppt_w, 45.0f, false),
         /* MATISSE_240903 */
-        LEGACY_SCALAR(0x240903, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x240903, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x240903, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x240903, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x240903, 44, vsoc, 1.1f, true),
-        LEGACY_SCALAR(0x240903, 125, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x240903, 44, vsoc, 1.1f, 2),
+        LEGACY_SCALAR(0x240903, 125, vddp, 1.1f, false),
         LEGACY_SCALAR(0x240903, 126, vddg_iod, 1.1f, false),
-        LEGACY_SCALAR(0x240903, 39, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x240903, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x240903, 1, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x240903, 29, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x240903, 39, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x240903, 10, vid, 1.1f, true),
+        LEGACY_SCALAR(0x240903, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x240903, 29, package_power_w, 45.0f, true),
         /* MATISSE_240803 */
-        LEGACY_SCALAR(0x240803, 11, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x240803, 48, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x240803, 50, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x240803, 51, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x240803, 44, vsoc, 1.1f, true),
-        LEGACY_SCALAR(0x240803, 125, vddp, 1.1f, true),
+        LEGACY_SCALAR(0x240803, 44, vsoc, 1.1f, 2),
+        LEGACY_SCALAR(0x240803, 125, vddp, 1.1f, false),
         LEGACY_SCALAR(0x240803, 126, vddg_iod, 1.1f, false),
-        LEGACY_SCALAR(0x240803, 40, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x240803, 10, vid, 1.1f, false),
-        LEGACY_SCALAR(0x240803, 1, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x240803, 29, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x240803, 40, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x240803, 10, vid, 1.1f, true),
+        LEGACY_SCALAR(0x240803, 1, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x240803, 29, package_power_w, 45.0f, true),
         /* RENOIR_370003 */
-        LEGACY_SCALAR(0x370003, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x370003, 29, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x370003, 371, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x370003, 372, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x370003, 373, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x370003, 101, vsoc, 1.1f, true),
-        LEGACY_SCALAR(0x370003, 527, vddp, 1.1f, true),
-        LEGACY_SCALAR(0x370003, 97, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x370003, 28, vid, 1.1f, false),
-        LEGACY_SCALAR(0x370003, 5, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x370003, 38, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x370003, 101, vsoc, 1.1f, 2),
+        LEGACY_SCALAR(0x370003, 527, vddp, 1.1f, 2),
+        LEGACY_SCALAR(0x370003, 97, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x370003, 28, vid, 1.1f, true),
+        LEGACY_SCALAR(0x370003, 5, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x370003, 38, package_power_w, 45.0f, true),
         /* RENOIR_370005 */
-        LEGACY_SCALAR(0x370005, 29, iod_hotspot_c, 45.0f, false),
+        LEGACY_SCALAR(0x370005, 29, iod_hotspot_c, 45.0f, true),
         LEGACY_SCALAR(0x370005, 378, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x370005, 379, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x370005, 380, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x370005, 101, vsoc, 1.1f, true),
-        LEGACY_SCALAR(0x370005, 534, vddp, 1.1f, true),
-        LEGACY_SCALAR(0x370005, 97, vcore, 1.1f, false),
-        LEGACY_SCALAR(0x370005, 28, vid, 1.1f, false),
-        LEGACY_SCALAR(0x370005, 5, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x370005, 38, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x370005, 101, vsoc, 1.1f, 2),
+        LEGACY_SCALAR(0x370005, 534, vddp, 1.1f, 2),
+        LEGACY_SCALAR(0x370005, 97, vcore, 1.1f, true),
+        LEGACY_SCALAR(0x370005, 28, vid, 1.1f, true),
+        LEGACY_SCALAR(0x370005, 5, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x370005, 38, package_power_w, 45.0f, true),
         /* GRANITE_620205 */
         LEGACY_SCALAR(0x620205, 11, tctl_c, 45.0f, false),
         LEGACY_SCALAR(0x620205, 58, vdd_misc, 1.1f, false),
@@ -819,31 +851,30 @@ static void test_all_legacy_scalar_maps(void)
         LEGACY_SCALAR(0x620105, 83, vsoc, 1.1f, false),
         LEGACY_SCALAR(0x620105, 259, vddg_iod, 1.1f, true),
         LEGACY_SCALAR(0x620105, 261, vddg_ccd, 1.1f, true),
-        LEGACY_SCALAR(0x620105, 269, vddp, 1.1f, true),
         LEGACY_SCALAR(0x620105, 18, vcore, 1.1f, false),
         LEGACY_SCALAR(0x620105, 275, vid, 1.1f, true),
         LEGACY_SCALAR(0x620105, 3, ppt_w, 45.0f, false),
         LEGACY_SCALAR(0x620105, 20, package_power_w, 45.0f, false),
         /* RAVEN_1E0004 */
-        LEGACY_SCALAR(0x1E0004, 11, iod_hotspot_c, 45.0f, true),
+        LEGACY_SCALAR(0x1E0004, 11, iod_hotspot_c, 45.0f, 2),
         LEGACY_SCALAR(0x1E0004, 166, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x1E0004, 167, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x1E0004, 168, mclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x1E0004, 65, vsoc, 1.1f, false),
         LEGACY_SCALAR(0x1E0004, 60, vddp, 1.1f, false),
-        LEGACY_SCALAR(0x1E0004, 61, vcore, 1.1f, true),
-        LEGACY_SCALAR(0x1E0004, 57, vid, 1.1f, false),
-        LEGACY_SCALAR(0x1E0004, 5, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x1E0004, 38, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x1E0004, 61, vcore, 1.1f, 2),
+        LEGACY_SCALAR(0x1E0004, 57, vid, 1.1f, true),
+        LEGACY_SCALAR(0x1E0004, 5, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x1E0004, 38, package_power_w, 45.0f, true),
         /* HAWK_POINT_4C0009 */
         LEGACY_SCALAR(0x4C0009, 89, fclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x4C0009, 93, uclk_mhz, 1600.0f, false),
         LEGACY_SCALAR(0x4C0009, 97, mclk_mhz, 1600.0f, false),
-        LEGACY_SCALAR(0x4C0009, 101, vsoc, 1.1f, true),
+        LEGACY_SCALAR(0x4C0009, 111, vsoc, 1.1f, false),
         LEGACY_SCALAR(0x4C0009, 477, vddp, 1.1f, false),
-        LEGACY_SCALAR(0x4C0009, 28, vid, 1.1f, false),
-        LEGACY_SCALAR(0x4C0009, 3, ppt_w, 45.0f, false),
-        LEGACY_SCALAR(0x4C0009, 38, package_power_w, 45.0f, false),
+        LEGACY_SCALAR(0x4C0009, 28, vid, 1.1f, true),
+        LEGACY_SCALAR(0x4C0009, 3, ppt_w, 45.0f, true),
+        LEGACY_SCALAR(0x4C0009, 38, package_power_w, 45.0f, true),
     };
 #undef LEGACY_SCALAR
     float table[1024];
@@ -856,6 +887,10 @@ static void test_all_legacy_scalar_maps(void)
         float actual, trusted;
         memcpy(&trusted, (const char *)&normal + cases[i].offset, sizeof(trusted));
         memcpy(&actual, (const char *)(cases[i].unverified ? &uv : &normal) + cases[i].offset, sizeof(actual));
+        if (cases[i].unverified == 2) {
+            EXPECT(actual == 0.0f && trusted == 0.0f, "excluded legacy %x %s index %d", cases[i].version,cases[i].name,cases[i].index);
+            continue;
+        }
         EXPECT(fabsf(actual-cases[i].value)<0.001f, "legacy %x %s index %d", cases[i].version,cases[i].name,cases[i].index);
         if (cases[i].unverified)
             EXPECT(trusted == 0.0f, "legacy %x %s isolated", cases[i].version,cases[i].name);
@@ -882,7 +917,7 @@ static void test_all_legacy_core_maps(void)
         {0x540104,8,293,301,309,317},
         {0x380905,8,172,180,188,212},
         {0x400005,8,200,208,216,240},
-        {0x240903,8,147,155,163,-1},
+        {0x240903,8,147,155,163,187},
         {0x370003,8,192,200,208,232},
         {0x370005,8,199,207,215,239},
         {0x1E0004,4,96,104,108,-1},
@@ -916,13 +951,216 @@ static void test_all_legacy_core_maps(void)
     }
 }
 
+static void test_rejected_legacy_mappings(void)
+{
+    float t[1024] = {0};
+    smu_metrics_t normal, uv;
+    const uint32_t vermeer[] = {0x380804,0x380805,0x380904,0x380905};
+    t[1]=45; t[11]=48; t[269]=1.05f;
+    for (unsigned i=0;i<sizeof(vermeer)/sizeof(vermeer[0]);i++) {
+        pm_table_read_unverified(vermeer[i],t,1024,&uv);
+        EXPECT(uv.ppt_w==0 && !uv.has_iod_hotspot,"rejected Vermeer scalar %x",vermeer[i]);
+    }
+    pm_table_read_unverified(0x240803,t,1024,&uv);
+    EXPECT(!uv.has_iod_hotspot,"rejected Matisse IOD dual");
+    pm_table_read_unverified(0x240903,t,1024,&uv);
+    EXPECT(!uv.has_iod_hotspot,"rejected Matisse IOD single");
+    pm_table_read_unverified(0x620105,t,1024,&uv);
+    EXPECT(uv.vddp==0,"rejected Granite single VDDP");
+    t[3]=45; t[275]=1.1f; t[82]=1.2f;
+    pm_table_read_unverified(0x540005,t,1024,&uv);
+    EXPECT(uv.ppt_w==0 && uv.vid==0 && uv.vsoc==0,"no legacy fallback for new Raphael layout");
+    memset(t,0,sizeof(t));
+    t[74]=1500; t[78]=3000; t[268]=0.95f; t[269]=1.15f;
+    pm_table_read(0x540104,t,1024,8,&normal);
+    EXPECT(normal.uclk_mhz==1500 && normal.mclk_mhz==3000,"Raphael 2:1 clock ordering");
+    EXPECT(fabsf(normal.vddp-0.95f)<0.001f,"Raphael corrected VDDP");
+}
+
+static void test_cross_audit_offsets(void)
+{
+    float table[2048] = {0};
+    smu_metrics_t m;
+    const struct { uint32_t version; int f,u,m; } clocks[] = {
+        {0x5C0002,101,106,111},{0x5C0003,101,106,111},
+        {0x5C0102,101,106,111},{0x5C0103,101,106,111},
+        {0x5C0202,101,106,111},{0x5C0203,103,108,113},
+        {0x5C0302,101,106,111},{0x5C0303,103,108,113},
+        {0x5C0402,103,108,113},{0x5C0403,103,108,113},
+        {0x240503,48,50,51},{0x240603,48,50,51},{0x240703,48,50,51}
+    };
+    for (unsigned i=0;i<sizeof(clocks)/sizeof(clocks[0]);i++) {
+        memset(table,0,sizeof(table));
+        table[clocks[i].f]=1800; table[clocks[i].u]=1500; table[clocks[i].m]=3000;
+        pm_table_read(clocks[i].version,table,2048,8,&m);
+        EXPECT(m.fclk_mhz==1800 && m.uclk_mhz==1500 && m.mclk_mhz==3000,
+               "ZS exact clock offsets %x",clocks[i].version);
+    }
+    memset(table,0,sizeof(table));
+    table[474]=0.95f; table[477]=1.05f; table[110]=1.1f; table[111]=1.2f;
+    pm_table_read(0x4C0008,table,2048,8,&m);
+    EXPECT(fabsf(m.vddp-0.95f)<0.001f && fabsf(m.vsoc-1.1f)<0.001f,"Phoenix 0008 exact rails");
+    pm_table_read(0x4C0009,table,2048,8,&m);
+    EXPECT(fabsf(m.vddp-1.05f)<0.001f && fabsf(m.vsoc-1.2f)<0.001f,"Phoenix 0009 exact rails");
+}
+
+static void test_audited_rail_offsets(void)
+{
+    const struct { uint32_t version; int soc, vddp; } cases[] = {
+        {0x380804, 45, 137},
+        {0x380805, 45, 137},
+        {0x380904, 45, 137},
+        {0x380905, 45, 137},
+        {0x240803, 45, 125},
+        {0x240903, 45, 125},
+        {0x400005, 103, 565},
+        {0x370003, 102, 529},
+        {0x370004, 102, 529},
+        {0x370005, 102, 539},
+        {0x540004, 52, 268},
+    };
+    float table[1024];
+    smu_metrics_t normal;
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        memset(table,0,sizeof(table));
+        table[cases[i].soc]=1.15f;
+        table[cases[i].vddp]=0.95f;
+        pm_table_read(cases[i].version,table,1024,8,&normal);
+        EXPECT(fabsf(normal.vsoc-1.15f)<0.001f,"audited VSOC %x",cases[i].version);
+        EXPECT(fabsf(normal.vddp-0.95f)<0.001f,"audited VDDP %x",cases[i].version);
+    }
+}
+
+static void test_raphael_profile_registry(void)
+{
+    const pm_layout_t *L = pm_layout_lookup(0x540104);
+    const int metrics[] = {PM_M_CORE_VOLTAGE, PM_M_CORE_TEMP, PM_M_CORE_CLK,
+        PM_M_CORE_EFF_CLK, PM_M_CORE_C0};
+    const int bases[] = {301,309,317,325,333};
+    for (unsigned j=0;j<sizeof(metrics)/sizeof(metrics[0]);j++) {
+        bool found=false;
+        for (size_t i=0;i<L->field_count;i++) {
+            const pm_field_t *f=&L->fields[i];
+            if (f->metric==metrics[j] && f->index==bases[j] &&
+                f->count==8 && f->confidence==PM_CONFIRMED) found=true;
+        }
+        EXPECT(found,"profile validated block %d",bases[j]);
+    }
+    float table[426]={0};
+    smu_metrics_t normal, uv;
+    table[26]=88; table[61]=150;
+    pm_table_read(0x540104,table,426,8,&normal);
+    pm_table_read_unverified(0x540104,table,426,&uv);
+    EXPECT(normal.has_socket_power && normal.package_power_w==88,"Raphael socket power 26");
+    EXPECT(!normal.has_edc_limit && !uv.has_edc_limit,"EDC candidate not promoted");
+}
+
+static void test_registry_invariants(void)
+{
+    EXPECT(pm_layout_count() == 85, "expected registry coverage");
+    for (int i=0;i<pm_layout_count();i++) {
+        const pm_layout_t *L=pm_layout_at(i);
+        EXPECT(L && pm_layout_lookup(L->version)==L,"unique version at %d",i);
+        if (!L) continue;
+        for (size_t j=0;j<L->field_count;j++) {
+            const pm_field_t *f=&L->fields[j];
+            EXPECT(f->count>0 && f->stride>0 &&
+                   ((size_t)f->index+(f->count-1u)*f->stride+1u)*sizeof(float)<=L->size_bytes,
+                   "field bounds %x metric %u",L->version,f->metric);
+            EXPECT(f->confidence<=PM_REJECTED && f->metric<PM_M__COUNT &&
+                   f->source && f->source[0],"field provenance %x metric %u",L->version,f->metric);
+            if (f->confidence!=PM_CONFIRMED && f->confidence!=PM_SOURCE_DOCUMENTED) continue;
+            for (size_t k=j+1;k<L->field_count;k++) {
+                const pm_field_t *g=&L->fields[k];
+                if (g->metric!=f->metric) continue;
+                EXPECT(g->confidence!=PM_CONFIRMED && g->confidence!=PM_SOURCE_DOCUMENTED,
+                       "duplicate trusted metric %x/%u",L->version,f->metric);
+            }
+        }
+    }
+}
+
+static void test_remaining_conflicts(void)
+{
+    const pm_layout_t *L = pm_layout_lookup(0x380905);
+    int rejected=0;
+    for (size_t i=0;i<L->field_count;i++) {
+        const pm_field_t *f=&L->fields[i];
+        if ((f->metric==PM_M_PPT_CURRENT || f->metric==PM_M_IOD_HOTSPOT) &&
+            f->confidence==PM_REJECTED) rejected++;
+    }
+    EXPECT(rejected==2,"exact Vermeer rejected identities");
+    float table[1024]={0};
+    smu_metrics_t normal, uv;
+    table[61]=1.05f;
+    pm_table_read(0x1E0004,table,1024,4,&normal);
+    pm_table_read_unverified(0x1E0004,table,1024,&uv);
+    EXPECT(normal.vcore==0 && uv.vcore==0,"Raven ambiguous VCORE excluded");
+    memset(table,0,sizeof(table));
+    for (int j=0;j<8;j++) {
+        table[147+j]=2.0f;
+        table[155+j]=1.0f;
+        table[163+j]=40.0f;
+        table[187+j]=3.5f;
+    }
+    int refused=0;
+    pm_table_decode(0x240803,table,1024,16,&normal,&refused);
+    EXPECT(refused && normal.core_voltages_count==0 && normal.core_clocks_count==0,
+           "Matisse dual CCD refuses undocumented geometry");
+}
+
+static void test_alternative_table_sizes(void)
+{
+    static const struct { uint32_t version; int bytes; } cases[] = {
+        {0x1e0001, 0x568},
+        {0x1e0003, 0x578},
+        {0x370000, 0x794},
+        {0x370001, 0x884},
+        {0x370002, 0x88c},
+        {0x370003, 0x8ac},
+        {0x370004, 0x8ac},
+        {0x5d0009, 0xd54},
+        {0x5d000b, 0xd54},
+    };
+    float table[1024] = {0};
+    smu_metrics_t m;
+    for (size_t i=0; i<sizeof(cases)/sizeof(cases[0]); i++) {
+        const pm_layout_t *L = pm_layout_lookup(cases[i].version);
+        EXPECT(L != NULL, "alternate table layout exists");
+        if (!L) continue;
+        int idx = -1;
+        for (size_t j=0; j<L->field_count; j++)
+            if (L->fields[j].metric == PM_M_FCLK &&
+                L->fields[j].confidence == PM_SOURCE_DOCUMENTED) idx=L->fields[j].index;
+        EXPECT(idx >= 0 && idx < cases[i].bytes/4, "FCLK in alternate table");
+        if (idx < 0 || idx >= cases[i].bytes/4) continue;
+        memset(table,0,sizeof(table));
+        table[idx]=1600.0f;
+        EXPECT(pm_table_decode(cases[i].version,table,cases[i].bytes/4,0,&m,NULL)==L,
+               "alternate size accepted");
+        EXPECT(m.fclk_mhz==1600.0f,"in-bounds FCLK survives size disagreement");
+        pm_table_decode(cases[i].version,table,idx,0,&m,NULL);
+        EXPECT(m.fclk_mhz==0.0f,"out-of-bounds FCLK absent");
+    }
+    const pm_layout_t *vg=pm_layout_lookup(0x3f0000);
+    EXPECT(vg && vg->core_slots==4 && vg->max_cores==4,"Van Gogh physical topology");
+}
+
 int main(void)
 {
+    test_alternative_table_sizes();
+    test_remaining_conflicts();
+    test_registry_invariants();
+    test_raphael_profile_registry();
+    test_audited_rail_offsets();
+    test_cross_audit_offsets();
+    test_rejected_legacy_mappings();
     test_all_legacy_core_maps();
     test_all_legacy_scalar_maps();
     test_pm_unverified_legacy();
     test_ddr5_primary();
     test_absent_channel();
+    test_partial_umc_config();
     test_bgs_sentinel();
     test_ddr4_path();
     test_electrical_decoders();
