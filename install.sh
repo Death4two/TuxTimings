@@ -104,28 +104,10 @@ if [ "${1:-}" = "--deb" ]; then
         "$MAKE" -C "$LINUX_DIR" ARCHFLAGS="$PORTABLE_ARCHFLAGS" all
     fi
 
-    # Prefer a version derived from git tags when available, otherwise fall back
-    # to a stable placeholder.
-    PKG_VERSION="0.0.0"
-    if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        # Examples:
-        #   v1.2.3          -> 1.2.3
-        #   v1.2.3-5-g<sha> -> 1.2.3+5.g<sha>
-        ver="$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || true)"
-        ver="${ver#v}"
-        # Debian version: allow [0-9A-Za-z.+~:-]
-        # Translate git-describe output into something dpkg accepts.
-        ver="${ver//-/.}"      # separators
-        ver="${ver//_/.}"      # safety
-        ver="${ver//.g/+g}"    # "…+g<sha>" instead of "…g<sha>"
-        # No tags: describe --always yields a bare SHA; dpkg versions must
-        # start with a digit.
-        if [ -n "$ver" ]; then
-            case "$ver" in
-                [0-9]*) PKG_VERSION="$ver" ;;
-                *)      PKG_VERSION="0~git$ver" ;;
-            esac
-        fi
+    if [ "$(id -u)" -eq 0 ]; then
+        PKG_VERSION=$(su "$REAL_USER" -c "sh '$ROOT_DIR/scripts/version.sh' deb")
+    else
+        PKG_VERSION=$(sh "$ROOT_DIR/scripts/version.sh" deb)
     fi
     DEB_ROOT="$LINUX_DIR/deb-build/tuxtimings_${PKG_VERSION}_amd64"
     rm -rf "$LINUX_DIR/deb-build"
@@ -164,7 +146,7 @@ fi
 # would otherwise write root-owned cache files into the user's home.
 ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS; do
+           DBUS_SESSION_BUS_ADDRESS TUXTIMINGS_AOD_RMP TUXTIMINGS_NCT_FORCE_ID; do
     [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
 [ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")
@@ -266,7 +248,7 @@ fi
 # would otherwise write root-owned cache files into the user's home.
 ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS; do
+           DBUS_SESSION_BUS_ADDRESS TUXTIMINGS_AOD_RMP TUXTIMINGS_NCT_FORCE_ID; do
     [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
 [ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")

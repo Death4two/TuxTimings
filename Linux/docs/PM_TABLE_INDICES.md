@@ -1,5 +1,9 @@
 ## PM table indices summary
 
+> Historical upstream reference. For current decoder mappings and confidence, see
+> [SMU_PM_TABLE_MAP.md](SMU_PM_TABLE_MAP.md). The indices and fallback rules below
+> are not authoritative for the new exact-version registry.
+
 This file documents the PM table indices used in `Linux/src/pm_table.c`. Indices are zero-based entries in the SMU PM table float array.
 
 ---

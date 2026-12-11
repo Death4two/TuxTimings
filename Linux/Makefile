@@ -15,6 +15,15 @@ TARGET   = tuxtimings
 
 all: $(TARGET)
 
+# Refresh build identity on every invocation, but only touch the header if it changes.
+src/build_version.h: FORCE ../VERSION ../scripts/version.sh
+	@sh ../scripts/version.sh header > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+src/ui.o: src/build_version.h
+
+FORCE:
+
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
@@ -33,10 +42,23 @@ kmod-install: kmod
 kmod-clean:
 	$(MAKE) -C src/tuxbench clean
 
+# Unit tests for the pure decoders (no hardware access)
+test: tests/test_decode tests/test_spd
+	./tests/test_decode
+	./tests/test_spd
+
+tests/test_decode: tests/test_decode.c src/dram_decode.c src/util.c src/pm_table.c src/pm_layouts.c
+	$(CC) -Wall -Wextra -O1 -o $@ $^ -lm
+
+tests/test_spd: tests/test_spd.c src/spd_decode.c
+	$(CC) -Wall -Wextra -O1 -o $@ $^
+
 # Does not require kernel headers: the module clean is best-effort.
-clean:
-	rm -f src/*.o src/*.d $(TARGET)
+clean: clean-app
 	-@if [ -d /lib/modules/$(shell uname -r)/build ]; then \
 		$(MAKE) -C src/tuxbench clean; fi
 
-.PHONY: all clean kmod kmod-install kmod-clean
+clean-app:
+	rm -f src/*.o src/*.d src/build_version.h src/build_version.h.tmp $(TARGET) tests/test_decode tests/test_spd
+
+.PHONY: all clean clean-app kmod kmod-install kmod-clean test FORCE

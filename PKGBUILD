@@ -108,7 +108,7 @@ fi
 # would otherwise write root-owned cache files into the user's home.
 ARGS=()
 for VAR in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY \
-           DBUS_SESSION_BUS_ADDRESS; do
+           DBUS_SESSION_BUS_ADDRESS TUXTIMINGS_AOD_RMP TUXTIMINGS_NCT_FORCE_ID; do
     [ -n "${!VAR}" ] && ARGS+=("--env-$VAR=${!VAR}")
 done
 [ -n "$WAYLAND_DISPLAY" ] && ARGS+=("--env-GDK_BACKEND=wayland")

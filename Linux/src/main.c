@@ -21,6 +21,7 @@ static void on_signal(int sig)
 static const char *const ENV_ALLOWLIST[] = {
     "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
     "DBUS_SESSION_BUS_ADDRESS", "GDK_BACKEND",
+    "TUXTIMINGS_AOD_RMP", "TUXTIMINGS_NCT_FORCE_ID",
     NULL
 };
 /* HOME and XDG_CONFIG_HOME are deliberately NOT forwarded: with them the
@@ -78,7 +79,7 @@ static void elevate_if_necessary(int argc, char **argv)
     /* Build argv for pkexec: pkexec <self> --env-VAR=VALUE ... [original args] */
     const char *env_vars[] = {
         "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY",
-        "DBUS_SESSION_BUS_ADDRESS", NULL
+        "DBUS_SESSION_BUS_ADDRESS", "TUXTIMINGS_AOD_RMP", "TUXTIMINGS_NCT_FORCE_ID", NULL
     };
 
     /* Count env args */

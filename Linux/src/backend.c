@@ -2,6 +2,7 @@
 #include "pm_table.h"
 #include "dram.h"
 #include "util.h"
+#include "spd_decode.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,19 +12,74 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <fnmatch.h>
+#include <glob.h>
 #include <math.h>
+#include <errno.h>
 #include <signal.h>
 
 #define SMU_PATH "/sys/kernel/ryzen_smu_drv"
+
+/* Keep the dump offset within the buffer even when vsnprintf truncates. */
+struct pm_dump_ctx { char *buf; size_t cap; size_t *off; };
+static void pm_dump_emit(void *ctx, const char *fmt, ...)
+{
+    struct pm_dump_ctx *c = (struct pm_dump_ctx *)ctx;
+    if (*c->off + 1 >= c->cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(c->buf + *c->off, c->cap - *c->off, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t remaining = c->cap - *c->off;
+        *c->off += (size_t)n < remaining ? (size_t)n : remaining - 1;
+    }
+}
 
 /* GCC conservatively warns about format truncation for sysfs path buffers
  * because it can't statically bound hwmon directory name lengths. All path
  * buffers here are 640 bytes — more than sufficient for any sysfs path. */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
-/* system() is marked warn_unused_result in glibc; we genuinely don't care
- * about the exit code for best-effort modprobe/shell calls. */
-static void run_shell(const char *cmd) { int r = system(cmd); (void)r; }
+/* Execute modprobe without invoking a privileged shell. */
+static int load_module(const char *module, const char *parameter)
+{
+    const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
+                     access("/sbin/modprobe", X_OK) == 0 ? "/sbin/modprobe" :
+                     access("/usr/sbin/modprobe", X_OK) == 0 ? "/usr/sbin/modprobe" : NULL;
+    if (!mp) return 0;
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        if (parameter)
+            execl(mp, mp, module, parameter, (char *)NULL);
+        else
+            execl(mp, mp, module, (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 0;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* Accept only a numeric 16-bit Super I/O chip identifier. */
+static int parse_force_id(const char *value, char *out, size_t outsz)
+{
+    if (!value || !*value) return 0;
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p)
+        if (!((*p >= '0' && *p <= '9') ||
+              (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F') ||
+              *p == 'x' || *p == 'X')) return 0;
+    errno = 0;
+    char *end;
+    unsigned long id = strtoul(value, &end, 0);
+    if (errno || end == value || *end || id == 0 || id > 0xffff) return 0;
+    return snprintf(out, outsz, "force_id=0x%lx", id) > 0;
+}
 
 /* ── Cached static data ─────────────────────────────────────────────── */
 static int  s_cached_static = 0;
@@ -33,9 +89,6 @@ static int  s_physical_cores = -1;
 static volatile sig_atomic_t s_loaded_aod_voltages = 0;
 static volatile sig_atomic_t s_loaded_ryzen_smu    = 0;
 static volatile sig_atomic_t s_loaded_tuxbench     = 0;
-/* Which modules were already present before we touched anything. */
-static int s_premod_snapshot = 0;
-static int s_pre_aod_voltages, s_pre_ryzen_smu, s_pre_tuxbench;
 static char s_processor_name[STR_LEN];
 static char s_board_product[STR_LEN];
 static char s_bios_version[STR_LEN];
@@ -43,6 +96,12 @@ static char s_bios_date[STR_SHORT];
 static char s_agesa_version[STR_LEN];
 static memory_module_t s_modules[MAX_MODULES];
 static int  s_module_count;
+
+/* ── SPD cache (static: DIMM SPD EEPROM contents, decoded once) ──────── */
+#define SPD_SLOTS MAX_MODULES
+static backend_spd_entry_t s_spd[SPD_SLOTS];
+static int  s_spd_count;
+static int  s_spd_loaded;
 
 /* Previous /proc/stat per-logical-cpu times for usage delta */
 #define MAX_LOGICAL_CPUS 256
@@ -208,6 +267,7 @@ static void build_module_display(memory_module_t *m, int index)
     double gib = (double)m->capacity_bytes / (1024.0 * 1024.0 * 1024.0);
     snprintf(m->capacity_display, sizeof(m->capacity_display), "%.1f GiB", gib);
     snprintf(m->slot_display, sizeof(m->slot_display), "Module %d: %s - %s", index + 1, m->slot_label, m->capacity_display);
+    m->channel_idx = -1; /* resolved per refresh against the UMC channels */
 }
 
 static void parse_dmidecode_memory(void)
@@ -449,6 +509,8 @@ static mem_type_t mem_type_for_codename(int idx)
 {
     switch (idx) {
     case 20: case 23: return MEM_DDR5;   /* Raphael, Granite Ridge (AM5) */
+    case 21: case 22: case 24: return MEM_DDR5;
+    case 2: case 3: case 7: case 8: case 14: case 16: case 17:
     case 4: case 9: case 10: case 12: case 18: case 19:
         return MEM_DDR4;
     default: return MEM_UNKNOWN;
@@ -656,13 +718,104 @@ static void read_spd_temps(smu_metrics_t *m)
         m->spd_temps_c[m->spd_temps_count++] = found[i].c;
 }
 
-/* ── Fan speeds (Nuvoton nct6xxx) ───────────────────────────────────── */
+/* ── Fan names from lm-sensors config (optional) ──────────────────────
+ * Board sensor packs for the CLI `sensors` tool name fan channels with
+ * 'label fanN "..."' directives in /etc/sensors3.conf and
+ * /etc/sensors.d/ config files (matched by a chip line such as
+ * 'chip "it8696_a0040507-*"'). When the kernel driver does not provide a
+ * fan<N>_label attribute, apply the same standard mapping so the GUI shows
+ * connector names (CPU_FAN, SYS_FAN1, ...) instead of Fan1, Fan2, ...
+ * Parsed once, at first use during this process lifetime. */
 
-static void read_fans(fan_reading_t *fans, int *count)
+typedef struct {
+    char pat[64];
+    int  fan;
+    char label[32];
+} sensors_label_t;
+
+#define MAX_SENSOR_LABELS 256
+static sensors_label_t s_slabels[MAX_SENSOR_LABELS];
+static int s_slabel_count = -1; /* -1 = not loaded yet */
+
+static void parse_sensors_conf(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[1024];
+    char pats[6][64];
+    int npat = 0;
+    while (fgets(line, sizeof(line), f) && s_slabel_count < MAX_SENSOR_LABELS) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\0') continue;
+        if (strncmp(p, "chip", 4) == 0 && (p[4] == ' ' || p[4] == '\t')) {
+            npat = 0;
+            char *tok = strtok(p + 5, " \t\n\"");
+            while (tok && npat < 6) {
+                snprintf(pats[npat], sizeof(pats[npat]), "%.63s", tok);
+                npat++;
+                tok = strtok(NULL, " \t\n\"");
+            }
+            continue;
+        }
+        int fan = 0;
+        char lbl[32];
+        if (npat > 0 && sscanf(p, " label fan%d \"%31[^\"]\"", &fan, lbl) == 2) {
+            for (int k = 0; k < npat && s_slabel_count < MAX_SENSOR_LABELS; k++) {
+                snprintf(s_slabels[s_slabel_count].pat, 64, "%s", pats[k]);
+                for (char *q = s_slabels[s_slabel_count].pat; *q; q++)
+                    *q = (char)tolower((unsigned char)*q);
+                s_slabels[s_slabel_count].fan = fan;
+                snprintf(s_slabels[s_slabel_count].label, 32, "%s", lbl);
+                s_slabel_count++;
+            }
+        }
+    }
+    fclose(f);
+}
+
+static const char *sensors_fan_label(const char *chip, int fan)
+{
+    if (s_slabel_count < 0) {
+        s_slabel_count = 0;
+        parse_sensors_conf("/etc/sensors3.conf");
+        glob_t g;
+        if (glob("/etc/sensors.d/*", 0, NULL, &g) == 0) {
+            for (size_t i = 0; i < g.gl_pathc; i++)
+                parse_sensors_conf(g.gl_pathv[i]); /* dirs fail fopen: skipped */
+            globfree(&g);
+        }
+    }
+    char probe[96];
+    snprintf(probe, sizeof(probe), "%.79s-", chip); /* chip patterns end in "-*" */
+    for (int i = 0; i < s_slabel_count; i++)
+        if (s_slabels[i].fan == fan &&
+            fnmatch(s_slabels[i].pat, probe, 0) == 0)
+            return s_slabels[i].label;
+    return NULL;
+}
+
+/* ── Fan speeds (board sensor Super I/O chips) ──────────────────────── */
+
+static int is_fan_chip_name(const char *lower)
+{
+    return strncmp(lower, "nct6", 4) == 0 ||
+           strstr(lower, "nuvoton") != NULL ||
+           strncmp(lower, "it87", 4) == 0 ||
+           strncmp(lower, "it86", 4) == 0 ||  /* dkms it87: it8696_<SIV> style names */
+           strncmp(lower, "w836", 4) == 0 ||
+           strncmp(lower, "f718", 4) == 0 ||
+           strncmp(lower, "gigabyte", 8) == 0 ||  /* WMI fan temps, if any */
+           strncmp(lower, "amdgpu", 6) == 0;   /* GPU cooler fan, if present */
+}
+
+/* Returns: bitmask — bit0 fan chip seen, bit1 RPM found */
+static int read_fans(fan_reading_t *fans, int *count)
 {
     *count = 0;
+    int chip_seen = 0;
     DIR *hwmon = opendir("/sys/class/hwmon");
-    if (!hwmon) return;
+    if (!hwmon) return 0;
     struct dirent *ent;
     while ((ent = readdir(hwmon))) {
         if (ent->d_name[0] == '.') continue;
@@ -674,121 +827,93 @@ static void read_fans(fan_reading_t *fans, int *count)
         for (; name[li] && li < 63; li++)
             lower[li] = (char)tolower((unsigned char)name[li]);
         lower[li] = '\0';
-        if (strncmp(lower, "nct6", 4) != 0 && !strstr(lower, "nuvoton"))
+        if (!is_fan_chip_name(lower))
             continue;
 
         char dir[640];
         snprintf(dir, sizeof(dir), "/sys/class/hwmon/%s", ent->d_name);
-        int found_any = 0;
-        for (int i = 1; i <= 7 && *count < MAX_FANS; i++) {
+        int is_gpu = strncmp(lower, "amdgpu", 6) == 0;
+        for (int i = 1; i <= 10 && *count < MAX_FANS; i++) {
             char path[640];
             snprintf(path, sizeof(path), "%s/fan%d_input", dir, i);
+            if (access(path, F_OK) == 0) chip_seen = 1;
             int rpm = read_int_file(path);
             if (rpm <= 0) continue;
             fan_reading_t *fan = &fans[(*count)++];
-            if (i == 7)
+            /* driver label when available (e.g. "CPU_FAN", "SYS_FAN1") */
+            char lpath[640], label[64] = {0};
+            snprintf(lpath, sizeof(lpath), "%s/fan%d_label", dir, i);
+            read_file_string(lpath, label, sizeof(label));
+            if (!label[0]) {
+                const char *sl = sensors_fan_label(lower, i);
+                if (sl)
+                    snprintf(label, sizeof(label), "%s", sl);
+            }
+            if (is_gpu)
+                snprintf(fan->label, sizeof(fan->label), "GPU");
+            else if (label[0])
+                snprintf(fan->label, sizeof(fan->label), "%.15s", label);
+            else if (i == 7)
                 snprintf(fan->label, sizeof(fan->label), "Pump");
             else
                 snprintf(fan->label, sizeof(fan->label), "Fan%d", i);
             fan->rpm = rpm;
-            found_any = 1;
         }
-        if (found_any) break;
     }
     closedir(hwmon);
-}
-
-/* ── Logical CPU → physical core mapping ────────────────────────────── */
-
-/* Linux does not number SMT siblings as 2N/2N+1: on AMD the siblings of
- * cpu N are typically N and N+ncores (e.g. 0,16 on a 16-core part). Map each
- * logical CPU to a dense physical-core index ordered by
- * (physical_package_id, core_id) so per-core aggregates are correct. */
-static int s_cpu_core_map[MAX_LOGICAL_CPUS];
-static int s_cpu_core_map_valid = 0;
-static int s_cpu_core_count = 0;
-
-static void build_cpu_core_map(void)
-{
-    if (s_cpu_core_map_valid) return;
-    s_cpu_core_map_valid = 1;
-
-    uint32_t keys[MAX_LOGICAL_CPUS];
-    uint32_t uniq[MAX_LOGICAL_CPUS];
-    int nuniq = 0;
-
-    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
-        s_cpu_core_map[cpu] = -1;
-        keys[cpu] = UINT32_MAX;
-
-        char path[256];
-        snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu%d/topology/physical_package_id", cpu);
-        if (!file_exists(path)) continue;   /* CPU absent or offline */
-        int pkg = read_int_file(path);
-        snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
-        if (!file_exists(path)) continue;
-        int core = read_int_file(path);
-        if (pkg < 0 || core < 0) continue;
-
-        uint32_t key = ((uint32_t)pkg << 16) | ((uint32_t)core & 0xFFFF);
-        keys[cpu] = key;
-        int dup = 0;
-        for (int i = 0; i < nuniq; i++)
-            if (uniq[i] == key) { dup = 1; break; }
-        if (!dup) uniq[nuniq++] = key;
-    }
-
-    /* insertion sort — at most a few hundred entries, done once */
-    for (int i = 1; i < nuniq; i++) {
-        uint32_t k = uniq[i];
-        int j = i - 1;
-        while (j >= 0 && uniq[j] > k) { uniq[j + 1] = uniq[j]; j--; }
-        uniq[j + 1] = k;
-    }
-
-    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
-        if (keys[cpu] == UINT32_MAX) continue;
-        for (int i = 0; i < nuniq; i++)
-            if (uniq[i] == keys[cpu]) { s_cpu_core_map[cpu] = i; break; }
-    }
-    s_cpu_core_count = nuniq;
-}
-
-/* Average per-logical-CPU values into per-physical-core values.
- * Values <= 0 are ignored when skip_nonpositive is set. Returns core count. */
-static int aggregate_per_core(const float *logical, int logical_count,
-                              int skip_nonpositive, float *out_cores)
-{
-    build_cpu_core_map();
-
-    float sum[MAX_CORES] = {0};
-    int   cnt[MAX_CORES] = {0};
-    int ncores = s_cpu_core_count;
-
-    if (ncores <= 0) {
-        /* Topology unavailable: fall back to one entry per logical CPU */
-        ncores = logical_count;
-        if (ncores > MAX_CORES) ncores = MAX_CORES;
-        for (int c = 0; c < ncores; c++) out_cores[c] = logical[c];
-        return ncores;
-    }
-    if (ncores > MAX_CORES) ncores = MAX_CORES;
-
-    for (int cpu = 0; cpu < logical_count && cpu < MAX_LOGICAL_CPUS; cpu++) {
-        int c = s_cpu_core_map[cpu];
-        if (c < 0 || c >= ncores) continue;
-        if (skip_nonpositive && logical[cpu] <= 0) continue;
-        sum[c] += logical[cpu];
-        cnt[c]++;
-    }
-    for (int c = 0; c < ncores; c++)
-        out_cores[c] = cnt[c] > 0 ? sum[c] / cnt[c] : 0;
-    return ncores;
+    return chip_seen ? 1 : 0;
 }
 
 /* ── /proc/stat per-core usage ──────────────────────────────────────── */
+
+/* Map logical CPUs to physical cores by the first SMT sibling.
+ * Dense core indices follow ascending Linux CPU IDs, including SMT-off. */
+static int s_cpu_core[MAX_LOGICAL_CPUS];
+static int s_core_count = -1;
+
+static int core_topology(void)
+{
+    if (s_core_count >= 0) return s_core_count;
+    int leaders[MAX_CORES];
+    s_core_count = 0;
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        s_cpu_core[cpu] = -1;
+        char path[256];
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        int leader = -1;
+        int ok = fscanf(f, "%d", &leader);
+        fclose(f);
+        if (ok != 1 || leader < 0 || leader >= MAX_LOGICAL_CPUS) continue;
+        int c = 0;
+        while (c < s_core_count && leaders[c] != leader) c++;
+        if (c == s_core_count) {
+            if (c >= MAX_CORES) continue;
+            leaders[c] = leader;
+            s_core_count++;
+        }
+        s_cpu_core[cpu] = c;
+    }
+    return s_core_count;
+}
+
+static int aggregate_core_values(const float *values, const bool *valid, float *out)
+{
+    int count = core_topology();
+    int samples[MAX_CORES] = {0};
+    memset(out, 0, MAX_CORES * sizeof(*out));
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        int c = s_cpu_core[cpu];
+        if (c < 0 || !valid[cpu]) continue;
+        out[c] += values[cpu];
+        samples[c]++;
+    }
+    for (int c = 0; c < count; c++)
+        if (samples[c]) out[c] /= samples[c];
+    return count;
+}
 
 static void read_core_usage(smu_metrics_t *m)
 {
@@ -796,7 +921,7 @@ static void read_core_usage(smu_metrics_t *m)
     if (!f) return;
 
     float logical_usage[MAX_LOGICAL_CPUS];
-    int logical_count = 0;
+    bool valid[MAX_LOGICAL_CPUS] = {false};
     memset(logical_usage, 0, sizeof(logical_usage));
 
     char line[512];
@@ -832,42 +957,40 @@ static void read_core_usage(smu_metrics_t *m)
 
         if (cpuid < MAX_LOGICAL_CPUS) {
             logical_usage[cpuid] = usage;
-            if (cpuid >= logical_count) logical_count = cpuid + 1;
+            valid[cpuid] = true;
         }
     }
     fclose(f);
 
-    m->core_usage_count = aggregate_per_core(logical_usage, logical_count, 0,
-                                             m->core_usage_pct);
+    m->core_usage_count = aggregate_core_values(logical_usage, valid, m->core_usage_pct);
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
+        int c = s_cpu_core[cpu];
+        if (c < 0 || !valid[cpu]) continue;
+        unsigned int t = m->core_usage_thread_count[c];
+        if (t < 2) {
+            m->core_usage_threads[c][t] = logical_usage[cpu];
+            m->core_usage_thread_count[c]++;
+        }
+    }
 }
 
 /* ── Per-core frequency from cpufreq ────────────────────────────────── */
 
 static void read_core_freq(smu_metrics_t *m)
 {
-    float logical_freq[MAX_LOGICAL_CPUS];
-    int logical_count = 0;
-    memset(logical_freq, 0, sizeof(logical_freq));
-
-    for (int i = 0; i < MAX_LOGICAL_CPUS; i++) {
+    float freq[MAX_LOGICAL_CPUS] = {0};
+    bool valid[MAX_LOGICAL_CPUS] = {0};
+    for (int cpu = 0; cpu < MAX_LOGICAL_CPUS; cpu++) {
         char path[256];
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", i);
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
         if (!file_exists(path)) {
-            /* stop at the first CPU that doesn't exist at all; an offline
-             * CPU (cpuN dir present, no cpufreq) is skipped instead */
-            char cpudir[64];
-            snprintf(cpudir, sizeof(cpudir), "/sys/devices/system/cpu/cpu%d", i);
-            if (!dir_exists(cpudir)) break;
+            /* An offline CPU has no cpufreq entry. */
             continue;
         }
         int khz = read_int_file(path);
-        if (khz <= 0) continue;
-        logical_freq[i] = khz / 1000.0f;
-        if (i >= logical_count) logical_count = i + 1;
+        if (khz > 0) { freq[cpu] = khz / 1000.0f; valid[cpu] = true; }
     }
-
-    m->core_freq_count = aggregate_per_core(logical_freq, logical_count, 1,
-                                            m->core_freq_mhz);
+    m->core_freq_count = aggregate_core_values(freq, valid, m->core_freq_mhz);
 }
 
 /* ── BCLK from DMI Type 4 (External Clock field) ───────────────────── */
@@ -1027,6 +1150,101 @@ static float try_read_bclk(void)
     return (bclk >= 80.0f && bclk <= 120.0f) ? bclk : 0;
 }
 
+/* ── AOD electrical parameters (Granite Ridge / family 1Ah) ────────────
+ * Offsets and encodings ported from ZenStates-Core Hardware/Aod (MIT):
+ * the per-frequency block is located by finding the LAST occurrence of
+ * MemClk (u16 LE) in the raw AOD region; ProcODT/RTT/drive strengths are
+ * fixed deltas from it. */
+
+static uint32_t read_msr_u32(uint64_t addr, bool *ok)
+{
+    int fd = open("/dev/cpu/0/msr", O_RDONLY);
+    if (fd < 0) { if (ok) *ok = false; return 0; }
+    uint64_t v = 0;
+    ssize_t n = pread(fd, &v, sizeof(v), (off_t)addr);
+    close(fd);
+    if (n != (ssize_t)sizeof(v)) { if (ok) *ok = false; return 0; }
+    if (ok) *ok = true;
+    return (uint32_t)v; /* EAX */
+}
+
+#define AOD_REGION_BYTES 0x24BB
+
+static int read_aod_raw_table(uint8_t **out_buf, int *out_len)
+{
+    FILE *f = fopen("/sys/kernel/aod_voltages/full_raw", "rb");
+    if (!f) return 0;
+    uint8_t *buf = malloc(AOD_REGION_BYTES);
+    if (!buf) { fclose(f); return 0; }
+    size_t total = 0, n;
+    while (total < AOD_REGION_BYTES &&
+           (n = fread(buf + total, 1, AOD_REGION_BYTES - total, f)) > 0)
+        total += n;
+    fclose(f);
+    if (total < 1024) { free(buf); return 0; }
+    *out_buf = buf;
+    *out_len = (int)total;
+    return 1;
+}
+
+static void read_aod_electrical(int codename_idx, uint32_t mclk_mhz,
+                                aod_mem_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    snprintf(info->layout, sizeof(info->layout), "n/a");
+
+    /* The relative Granite Ridge layout is only verified for 23 (Granite
+     * Ridge); other Zen5 parts would need their own layouts. */
+    if (codename_idx != 23) {
+        snprintf(info->layout, sizeof(info->layout),
+                 "no AOD electrical layout for this CPU");
+        return;
+    }
+
+    uint8_t *table = NULL;
+    int len = 0;
+    if (!read_aod_raw_table(&table, &len)) {
+        snprintf(info->layout, sizeof(info->layout),
+                 "AOD region unavailable (aod_voltages module?)");
+        return;
+    }
+
+    /* CPU patch level (MSR 0x8B, ZenStates-Core GetPatchLevel) selects the
+     * AGESA layout variant. Unknown → assume the newer one (0x1Bxxxxxx). */
+    bool patch_ok = false;
+    uint32_t patch = read_msr_u32(0x8B, &patch_ok);
+    bool patch_gt = !patch_ok || patch > 0x0B404022u;
+
+    /*
+     * hasRMP is a Windows-WMI-only fact in ZenStates-Core and unknowable on
+     * Linux; the two variants shift the ProcOdt/DS block by 12 bytes. Decode
+     * both and keep whichever yields plausible codes. Override with
+     * TUXTIMINGS_AOD_RMP=0/1 for validation.
+     */
+    const char *env = getenv("TUXTIMINGS_AOD_RMP");
+    aod_mem_info_t cand[2];
+    aod_mem_parse_granite_ridge(table, len, mclk_mhz, patch_gt, true,  &cand[0]);
+    aod_mem_parse_granite_ridge(table, len, mclk_mhz, patch_gt, false, &cand[1]);
+    free(table);
+
+    int pick;
+    if (env && (strcmp(env, "0") == 0 || strcmp(env, "1") == 0))
+        pick = (env[0] == '0') ? 1 : 0;   /* cand[0]=RMP, cand[1]=no-RMP */
+    else if (aod_mem_info_sanity(&cand[0]))
+        pick = 0;                        /* prefer RMP layout when plausible */
+    else if (aod_mem_info_sanity(&cand[1]))
+        pick = 1;
+    else
+        pick = 0;                        /* nothing plausible: report cand[0] */
+
+    *info = cand[pick];
+    if (patch_ok) {
+        char full[96];
+        snprintf(full, sizeof(full), "%s patch=0x%08X", info->layout, patch);
+        snprintf(info->layout, sizeof(info->layout), "%s", full);
+    }
+}
+
 /* ── Read PM table binary ───────────────────────────────────────────── */
 
 static int read_pm_table_raw(float **out_floats, int *out_count)
@@ -1062,42 +1280,192 @@ static int read_pm_table_raw(float **out_floats, int *out_count)
 
 /* ── Public API ─────────────────────────────────────────────────────── */
 
-static int module_present(const char *name)
-{
-    char path[128];
-    snprintf(path, sizeof(path), "/sys/module/%s", name);
-    return dir_exists(path);
-}
-
-/* Record which modules were loaded before this process modprobed anything,
- * so cleanup never removes modules another tool (or the user) loaded. */
-static void snapshot_preloaded_modules(void)
-{
-    if (s_premod_snapshot) return;
-    s_premod_snapshot = 1;
-    s_pre_ryzen_smu    = module_present("ryzen_smu");
-    s_pre_aod_voltages = module_present("aod_voltages");
-    s_pre_tuxbench     = module_present("tuxbench");
-}
-
 int backend_is_supported(void)
 {
-    snapshot_preloaded_modules();
-
     char path[512];
     snprintf(path, sizeof(path), "%s/version", SMU_PATH);
     if (file_exists(path)) return 1;
 
     /* Module may have been unloaded — try loading it now */
-    const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
-                     access("/sbin/modprobe",    X_OK) == 0 ? "/sbin/modprobe"    :
-                                                               "/usr/sbin/modprobe";
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "%s ryzen_smu 2>/dev/null", mp);
-    run_shell(cmd);
-    if (!s_pre_ryzen_smu && module_present("ryzen_smu"))
+    if (access("/sys/module/ryzen_smu", F_OK) != 0 &&
+        load_module("ryzen_smu", NULL) &&
+        access("/sys/module/ryzen_smu", F_OK) == 0)
         s_loaded_ryzen_smu = 1;
     return file_exists(path);
+}
+
+/* Resolve SMBIOS modules to UMC channels and (when hardware allows)
+ * correct the slot digits to silkscreen numbering.
+ * - channel: slot-label letter matches UMC instance i at offset i<<20,
+ *   the ZenStates-Core ReadChannelsNoLock slot convention.
+ * - numbering: the locator digit may be 0-based (Gigabyte AM5: 'DIMM 1'
+ *   = second DIMM of the channel, silkscreen A2/B2) or 1-based. Hardware
+ *   decides: a module's digit + shift must equal its populated
+ *   chip-select position + 1. When exactly one shift in {0,1} fits,
+ *   relabel slot_label/slot_display to the silkscreen name.
+ * Mutates mods[0..nmods-1]; requires channels[] decoded (has_dimm). */
+static void resolve_module_slots(memory_module_t *mods, int nmods,
+                                 const dram_channel_t *chans, int chan_count)
+{
+    for (int i = 0; i < nmods; i++) {
+        mods[i].channel_idx = -1;
+        char l = mods[i].slot_label[0];
+        if (!isalpha((unsigned char)l)) continue;
+        int letter = toupper((unsigned char)l) - 'A';
+        for (int c = 0; c < chan_count; c++) {
+            if (!chans[c].present) continue;
+            if ((int)(chans[c].smn_offset >> 20) == letter) {
+                mods[i].channel_idx = (int16_t)c;
+                break;
+            }
+        }
+    }
+    for (int c = 0; c < chan_count; c++) {
+        const dram_channel_t *ch = &chans[c];
+        if (!ch->present || !ch->has_ranks) continue;
+        int pos_of[2] = { -1, -1 }; int npos = 0;
+        for (int q = 0; q < 2; q++)
+            if (ch->has_dimm[q]) pos_of[npos++] = q;
+        int idx[2] = { -1, -1 }; int digits[2] = { -1, -1 }; int nm = 0;
+        bool usable = true;
+        for (int i = 0; i < nmods && usable; i++) {
+            if (mods[i].channel_idx != c) continue;
+            char sl; int num = -1;
+            if (sscanf(mods[i].slot_label, "%c%d", &sl, &num) != 2
+                || num < 0 || nm >= 2)
+                usable = false;
+            else { idx[nm] = i; digits[nm] = num; nm++; }
+        }
+        if (!usable || nm == 0 || nm != npos) continue;
+        if (nm == 2 && digits[0] > digits[1]) {
+            int ti = idx[0], td = digits[0];
+            idx[0] = idx[1]; digits[0] = digits[1];
+            idx[1] = ti;    digits[1] = td;
+        }
+        for (int shift = 0; shift <= 1; shift++) {
+            bool fit = true;
+            for (int k = 0; k < nm; k++)
+                if (digits[k] + shift != pos_of[k] + 1) fit = false;
+            if (!fit) continue;
+            if (shift == 0) break; /* already silkscreen-aligned */
+            for (int k = 0; k < nm; k++) {
+                char sl = 'A'; int num = 0;
+                sscanf(mods[idx[k]].slot_label, "%c%d", &sl, &num);
+                snprintf(mods[idx[k]].slot_label,
+                         sizeof(mods[idx[k]].slot_label), "%c%d", sl, num + shift);
+                snprintf(mods[idx[k]].slot_display,
+                         sizeof(mods[idx[k]].slot_display),
+                         "Module %d: %s - %s", idx[k] + 1,
+                         mods[idx[k]].slot_label, mods[idx[k]].capacity_display);
+            }
+            break;
+        }
+    }
+}
+
+/* ── SPD profile access ─────────────────────────────────────────────── */
+
+/* Fill an entry from a raw image. Module identity is NOT cached here —
+ * dmidecode may not have run yet at load time; backend_spd_get() pairs
+ * entries to SMBIOS modules lazily (serial, else unique part number). */
+static void spd_entry_fill(backend_spd_entry_t *e, const uint8_t *img, size_t len)
+{
+    e->image_len = (int)len;
+    e->module_idx = -1;
+    e->decode_ok = spd_decode_ddr5(img, len, &e->info);
+}
+
+int backend_spd_load(void)
+{
+    if (s_spd_loaded)
+        return s_spd_count;
+    s_spd_loaded = 1;
+    s_spd_count = 0;
+
+    DIR *dir = opendir("/sys/bus/i2c/devices");
+    if (!dir)
+        return 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) && s_spd_count < MAX_MODULES) {
+        int bus, addr;
+        if (sscanf(ent->d_name, "%d-%x", &bus, &addr)  /* sysfs addr is HEX */ != 2)
+            continue;
+        /* DDR5 SPD5118 hubs sit at 0x50..0x57 (only those are DDR5; DDR4
+         * hubs used 0x50.. on a 1.8 V bus we do not touch). */
+        if (addr < 0x50 || addr > 0x57)
+            continue;
+        char path[256];
+        snprintf(path, sizeof(path), "/sys/bus/i2c/devices/%s/eeprom",
+                 ent->d_name);
+        FILE *f = fopen(path, "rb");
+        if (!f)
+            continue;
+        uint8_t img[SPD_IMAGE_MAX];
+        size_t len = fread(img, 1, sizeof(img), f);
+        fclose(f);
+        if (len < SPD_IMAGE_MIN)
+            continue;
+        /* Skip non-DDR5 images before claiming a slot */
+        if (len > 2 && img[2] != 0x12)
+            continue;
+        backend_spd_entry_t *e = &s_spd[s_spd_count];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->source, sizeof(e->source), "%s", path);
+        snprintf(e->slot_label, sizeof(e->slot_label), "i2c-%d.%02X",
+                 bus, addr);
+        spd_entry_fill(e, img, len);
+        s_spd_count++;
+    }
+    closedir(dir);
+
+    /* Deterministic order: sort by (bus, i2c address). JEDEC wires SPD5118
+     * hub addresses in physical DIMM order (0x50+2d = DIMM d), so this is
+     * the only stable slot-order signal available without reliable serial
+     * pairing. */
+    for (int i = 1; i < s_spd_count; i++) {
+        backend_spd_entry_t key = s_spd[i];
+        int kb, ka; sscanf(key.source, "/sys/bus/i2c/devices/%d-%x", &kb, &ka);
+        int j = i - 1;
+        for (;;) {
+            int jb, ja; sscanf(s_spd[j].source, "/sys/bus/i2c/devices/%d-%x", &jb, &ja);
+            if (j < 0 || jb < kb || (jb == kb && ja <= ka)) break;
+            s_spd[j + 1] = s_spd[j];
+            j--;
+            if (j < 0) break;
+        }
+        s_spd[j + 1] = key;
+    }
+    return s_spd_count;
+}
+
+const backend_spd_entry_t *backend_spd_get(int i)
+{
+    int live = backend_spd_load();
+    if (i < 0 || i >= live)
+        return NULL;
+
+    backend_spd_entry_t *e = &s_spd[i];
+    if (e->decode_ok && e->module_idx < 0 && s_module_count > 0) {
+        uint32_t ser = e->info.manufacturing.serial;
+        char cand[4][16];
+        snprintf(cand[0], sizeof(cand[0]), "%u",   ser);  /* SMBIOS default */
+        snprintf(cand[1], sizeof(cand[1]), "%08X", ser);  /* Kingston-style */
+        snprintf(cand[2], sizeof(cand[2]), "%X",   ser);
+        snprintf(cand[3], sizeof(cand[3]), "%08x", ser);
+        for (int m = 0; m < s_module_count; m++) {
+            const memory_module_t *mm = &s_modules[m];
+            if (!mm->serial_number[0]) continue;
+            for (int f = 0; f < 4; f++)
+                if (strcasecmp(mm->serial_number, cand[f]) == 0) {
+                    e->module_idx = m;
+                    snprintf(e->slot_label, sizeof(e->slot_label), "%s",
+                             mm->slot_label);
+                    m = s_module_count;      /* break both loops */
+                    break;
+                }
+        }
+    }
+    return e;
 }
 
 void backend_read_summary(system_summary_t *out)
@@ -1106,42 +1474,55 @@ void backend_read_summary(system_summary_t *out)
 
     /* Load kernel modules and cache static data on first call */
     if (!s_cached_static) {
-        snapshot_preloaded_modules();
-        /* Use absolute path — pkexec strips PATH */
-        const char *mp = access("/usr/bin/modprobe", X_OK) == 0 ? "/usr/bin/modprobe" :
-                         access("/sbin/modprobe",    X_OK) == 0 ? "/sbin/modprobe"    :
-                                                                   "/usr/sbin/modprobe";
-        char cmd[256];
-        snprintf(cmd, sizeof(cmd), "%s msr 2>/dev/null", mp);
-        run_shell(cmd);
-        snprintf(cmd, sizeof(cmd), "%s ryzen_smu 2>/dev/null", mp);
-        run_shell(cmd);
+        load_module("msr", NULL);
+        /* Only unload modules that were absent before this initialization. */
+        if (access("/sys/module/ryzen_smu", F_OK) != 0 &&
+            load_module("ryzen_smu", NULL) &&
+            access("/sys/module/ryzen_smu", F_OK) == 0)
+            s_loaded_ryzen_smu = 1;
 
         /* Load aod_voltages — kernel module auto-detects offsets via SMU codename */
-        if (!file_exists("/sys/kernel/aod_voltages/mem_vddio")) {
-            snprintf(cmd, sizeof(cmd), "%s aod_voltages 2>/dev/null", mp);
-            run_shell(cmd);
-        }
-        if (access("/sys/module/tuxbench", F_OK) != 0) {
-            snprintf(cmd, sizeof(cmd), "%s tuxbench 2>/dev/null", mp);
-            run_shell(cmd);
-        }
-        /* Unload on exit only what this process loaded itself */
-        if (!s_pre_aod_voltages && module_present("aod_voltages"))
+        if (access("/sys/module/aod_voltages", F_OK) != 0 &&
+            load_module("aod_voltages", NULL) &&
+            access("/sys/module/aod_voltages", F_OK) == 0)
             s_loaded_aod_voltages = 1;
-        if (!s_pre_ryzen_smu && module_present("ryzen_smu"))
-            s_loaded_ryzen_smu = 1;
-        if (!s_pre_tuxbench && module_present("tuxbench"))
+
+        if (access("/sys/module/tuxbench", F_OK) != 0 &&
+            load_module("tuxbench", NULL) &&
+            access("/sys/module/tuxbench", F_OK) == 0)
             s_loaded_tuxbench = 1;
 
-        /* Load nct6775 if no Nuvoton hwmon driver is active.
-         * Covers NCT6775F/6776F/6779D/6791D/6792D/6793D/
-         *        6795D/6796D/6797D/6798D/6799D — no-op if hardware absent. */
+        /* Load a board-sensor Super I/O driver if no fan-capable hwmon chip
+         * is active yet. All attempts are auto-detecting loads (read-only
+         * ID probes; no-op when the chip is absent). On some kernels nct6775
+         * is split into _core + _platform, so try both.
+         * Gigabyte AM5 boards sometimes hide the chip's ID register behind
+         * an unlock sequence — pass e.g. TUXTIMINGS_NCT_FORCE_ID=0xc7
+         * (NCT6796D), 0xd4 (NCT6798D) or 0x8686/0x8696 (IT8686E/IT8696E
+         * for the it87 driver) as a second step. */
         {
-            char hwmon_path[640];
-            if (!find_hwmon_by_name("nct6", hwmon_path, sizeof(hwmon_path))) {
-                snprintf(cmd, sizeof(cmd), "%s nct6775 2>/dev/null", mp);
-                run_shell(cmd);
+            char tmp_path[640];
+            int found = 0;
+            const char *chips[] = {"nct6", "it87", "w836", "f718", "nuvoton", NULL};
+            for (int i = 0; chips[i] && !found; i++)
+                found = find_hwmon_by_name(chips[i], tmp_path, sizeof(tmp_path));
+            if (!found) {
+                const char *mods[] = {"nct6775", "nct6775_platform", "it87", NULL};
+                for (int i = 0; mods[i] && !found; i++) {
+                    load_module(mods[i], NULL);
+                    char p2[640];
+                    if (find_hwmon_by_name("nct6", p2, sizeof(p2)) ||
+                        find_hwmon_by_name("it87", p2, sizeof(p2)) ||
+                        find_hwmon_by_name("w836", p2, sizeof(p2)) ||
+                        find_hwmon_by_name("f718", p2, sizeof(p2)))
+                        found = 1;
+                }
+                const char *fid = getenv("TUXTIMINGS_NCT_FORCE_ID");
+                char parameter[32];
+                if (!found && parse_force_id(fid, parameter, sizeof(parameter))) {
+                    load_module("nct6775", parameter);
+                    load_module("it87", parameter);
+                }
             }
         }
 
@@ -1183,6 +1564,7 @@ void backend_read_summary(system_summary_t *out)
     int pm_count = 0;
     if (read_pm_table_raw(&pm_floats, &pm_count)) {
         pm_table_read(pm_ver, pm_floats, pm_count, s_physical_cores, &out->metrics);
+        pm_table_read_unverified(pm_ver, pm_floats, pm_count, &out->unverified);
         free(pm_floats);
     }
 
@@ -1213,12 +1595,38 @@ void backend_read_summary(system_summary_t *out)
     read_core_usage(&out->metrics);
     read_core_freq(&out->metrics);
 
-    /* DRAM timings */
-    dram_read_timings(codename_idx, &out->dram);
+    /* DRAM timings — one entry per probed UMC instance (Zen 5: UMC0/UMC1) */
+    {
+        mem_type_t mem_type = mem_type_for_codename(codename_idx);
+        bool is_ddr5 = mem_type == MEM_DDR5;
+        float mem_hint = out->metrics.mclk_mhz > 0.0f ? out->metrics.mclk_mhz * 2.0f : 0.0f;
+        if (mem_type != MEM_UNKNOWN)
+            dram_read_channels(is_ddr5, mem_hint, out->metrics.bclk_mhz,
+                           out->channels, &out->channel_count);
+        out->present_channels = 0;
+        for (int i = 0; i < out->channel_count; i++)
+            if (out->channels[i].present) out->present_channels++;
+
+        /* Resolve SMBIOS slot labels against the decoded channels:
+         * channel index + silkscreen numbering (0-based BIOS digits). */
+        resolve_module_slots(out->modules, out->module_count,
+                             out->channels, out->channel_count);
+    }
+
+    /* Electrical parameters from the AOD ACPI table (Granite Ridge) */
+    read_aod_electrical(codename_idx,
+                        (uint32_t)(out->metrics.mclk_mhz > 0.0f ? out->metrics.mclk_mhz : 0.0f),
+                        &out->aod);
 
     /* Memory config */
     out->memory.type = mem_type_for_codename(codename_idx);
-    float mem_freq = out->dram.frequency_hint_mhz;
+    float mem_freq = 0.0f;
+    for (int i = 0; i < out->channel_count; i++) {
+        if (out->channels[i].present && out->channels[i].t.frequency_hint_mhz > 0) {
+            mem_freq = out->channels[i].t.frequency_hint_mhz;
+            break;
+        }
+    }
 
     /* dmidecode "Configured Memory Speed" (MT/s) */
     uint32_t max_cfg = 0;
@@ -1226,18 +1634,11 @@ void backend_read_summary(system_summary_t *out)
         if (s_modules[i].clock_speed_mhz > max_cfg)
             max_cfg = s_modules[i].clock_speed_mhz;
     }
-    if (out->memory.type == MEM_DDR4) {
-        /* For DDR4, prefer SMN-derived effective MT/s; fall back to dmidecode. */
-        if (mem_freq <= 0.0f && max_cfg > 0)
-            mem_freq = (float)max_cfg;
-    } else {
-        /* Non-DDR4: prefer timing-derived hint, then dmidecode MT/s, then
-         * MCLK. MCLK is the DRAM clock in MHz; data rate is 2x (DDR). */
-        if (mem_freq <= 0.0f && max_cfg > 0)
-            mem_freq = (float)max_cfg;
-        else if (mem_freq <= 0.0f && out->metrics.mclk_mhz > 0)
-            mem_freq = out->metrics.mclk_mhz * 2.0f;
-    }
+    if (mem_freq <= 0.0f && max_cfg > 0)
+        mem_freq = (float)max_cfg;
+    if (mem_freq <= 0.0f && out->memory.type != MEM_DDR4 &&
+        out->metrics.mclk_mhz > 0)
+        mem_freq = 2.0f * out->metrics.mclk_mhz;
     out->memory.frequency = mem_freq;
     read_total_memory(out->memory.total_capacity, sizeof(out->memory.total_capacity));
 
@@ -1271,9 +1672,10 @@ static void rmmod_module(const char *rm, const char *module)
 
 void backend_cleanup(void)
 {
+    dram_smn_close();
     const char *rm = access("/usr/bin/rmmod", X_OK) == 0 ? "/usr/bin/rmmod" :
                      access("/sbin/rmmod",    X_OK) == 0 ? "/sbin/rmmod"    :
-                                                           "/usr/bin/rmmod";
+                                                           "/usr/sbin/rmmod";
 
     /* Use fork+execl: safe from both normal exit and signal handlers.
      * system()/popen() are not async-signal-safe and silently fail in signals. */
@@ -1302,7 +1704,7 @@ char *backend_read_debug_dump(void)
     size_t off = 0;
 
 #define DUMP(fmt, ...) \
-    do { off += (size_t)snprintf(buf + off, cap - off, fmt, ##__VA_ARGS__); } while (0)
+    do { struct pm_dump_ctx ctx = { buf, cap, &off }; pm_dump_emit(&ctx, fmt, ##__VA_ARGS__); } while (0)
 
     /* ── SMU sysfs values ─────────────────────────────────────────── */
     DUMP("=== SMU Info ===\n");
